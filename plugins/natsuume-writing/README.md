@@ -37,13 +37,14 @@ v0.14.0
 
 ### 検査する文書
 
-origin の default branch (origin/HEAD が指す branch。無ければ origin/master か origin/main) と HEAD の merge-base から HEAD までの差分で、追加 (A) または変更 (M) されたテキスト系文書を検査します。symlink と通常ファイルを切り替えた文書も、変更として検査します。テキスト系文書は、拡張子が `.md` / `.markdown` / `.rst` / `.adoc` (大文字小文字を区別しない) のファイルです。ただし、coding agent が指示として読む Markdown は含めません。`skills/`・`rules/`・`agents/`・`commands/`・`.claude/` などの directory の下にあるファイルと、`CLAUDE.md`・`AGENTS.md` などがこれに当たります。判定には pre-push-review と同じ `is_text_document_path` (`hooks/scripts/lib/text-paths.sh`) を使います。
+origin の default branch (origin/HEAD が指す branch。無ければ origin/master か origin/main) と HEAD の merge-base から HEAD までの差分で、追加 (A) または変更 (M) されたテキスト系文書を検査します。テキスト系文書は、拡張子が `.md` / `.markdown` / `.rst` / `.adoc` (大文字小文字を区別しない) のファイルです。ただし、coding agent が指示として読む Markdown は含めません。`skills/`・`rules/`・`agents/`・`commands/`・`.claude/` などの directory の下にあるファイルと、`CLAUDE.md`・`AGENTS.md` などがこれに当たります。判定には pre-push-review と同じ `is_text_document_path` (`hooks/scripts/lib/text-paths.sh`) を使います。
 
 次の変更は検査しません。
 
 - 版数 (`1.2.3` のような X.Y.Z の形の数字) だけの変更。版数以外の箇所が 1 文字でも変われば、表の値だけの更新のように地の文を変えない編集でも検査します
 - 内容を変えない rename。内容も変えた rename は、新しい path の文書の追加として検査します
 - 文書の削除
+- HEAD で symlink になっている文書。中身が参照先の path で、本文ではないためです。symlink から通常ファイルに切り替えた文書は、変更として検査します
 
 merge-base より後の差分だけを見るため、default branch を merge で取り込んだときに入った文書は検査しません。
 

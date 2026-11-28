@@ -886,6 +886,20 @@ class DocPathsRequiringReviewTest(WorkspaceTestCase):
         )
         self.assertEqual(self.entries(result), ["docs/link.md"])
 
+    def test_documents_that_are_symlinks_in_head_are_not_required(self) -> None:
+        repository = self.create_repository(name="symlinks", branch=None)
+        merge_base = repository.git("rev-parse", DEFAULT_BRANCH).strip()
+        repository.git("switch", "-q", "-c", FEATURE_BRANCH)
+        (repository.path / "docs" / "dangling.md").symlink_to("missing.md")
+        (repository.path / "docs" / "folder.md").symlink_to("../sub")
+        (repository.path / "docs" / "guide.md").unlink()
+        (repository.path / "docs" / "guide.md").symlink_to("a.md")
+        repository.commit_all("add and switch documents to symlinks")
+        result = self.call_lib(
+            "doc_paths_requiring_review", str(repository.path), merge_base
+        )
+        self.assertEqual(self.entries(result), [])
+
     def test_git_failure_returns_non_zero(self) -> None:
         outside = self.root / "outside"
         outside.mkdir()

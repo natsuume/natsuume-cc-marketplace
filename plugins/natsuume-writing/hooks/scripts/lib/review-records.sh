@@ -67,6 +67,8 @@
 #   - A: is_text_document_path を満たせば求める
 #   - M と T (symlink と通常ファイルの切り替え): is_text_document_path を満たし、かつ
 #     is_version_only_change が 0 でなければ求める
+#   - A・M・T のうち、HEAD の tree で symlink (mode 120000) のものは求めない (blob の中身が
+#     参照先の path で本文ではなく、壊れた symlink では記録も付けられないため)
 #   - D: diff-filter で除くため対象外
 #   - 内容も変えた rename は `-M100%` により D と A に分かれ、新しい path の A として扱う
 #   - 一時ファイルを作れない場合と、diff の出力に想定外の status があるか途中で切れている
@@ -225,6 +227,15 @@ record_review_path() {
   return 0
 }
 
+# _review_records_is_symlink_in_head <target_cwd> <repo 相対 path>
+# HEAD の tree で path が symlink (mode 120000) なら 0。ls-tree が失敗したら 1 (記録を求める側に
+# 倒す)。
+_review_records_is_symlink_in_head() {
+  local entry
+  entry=$(git -C "$1" --literal-pathspecs ls-tree --full-tree HEAD -- "$2" 2>/dev/null) || return 1
+  [ "${entry%% *}" = "120000" ]
+}
+
 # doc_paths_requiring_review <target_cwd> <merge_base> (契約はファイルヘッダ)
 # diff の出力は NUL 区切りで、shell の変数には NUL を入れられないため、一時ファイルに受けて
 # から読む。一時ファイルは関数を抜ける前に消す (source する script の trap には触れない)。
@@ -257,6 +268,7 @@ doc_paths_requiring_review() {
           break
         fi
         is_text_document_path "$path" || continue
+        _review_records_is_symlink_in_head "$target_cwd" "$path" && continue
         if [ "$change" != "A" ] && is_version_only_change "$target_cwd" "$merge_base" "$path"; then
           continue
         fi
