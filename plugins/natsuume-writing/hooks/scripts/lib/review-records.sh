@@ -52,7 +52,8 @@
 #     記録しない
 #   - HEAD = `git -C <dir> rev-parse -q --verify 'HEAD^{commit}'`。取れなければ空文字
 #   - repo 相対 path が TAB か LF を含めば記録しない
-#   - `review_record_file <git-dir>` に 1 行を追記する
+#   - `review_record_file <git-dir>` に 1 行を追記する。記録ファイルが symlink か、通常ファイル
+#     以外のものとして存在する場合は書かない
 #
 # doc_paths_requiring_review <target_cwd> <merge_base>
 #   merge_base から HEAD までの diff のうち、review の記録を求める文書の repo 相対 path を
@@ -60,11 +61,12 @@
 #   取る:
 #
 #     git -C <target_cwd> -c core.quotePath=false -c diff.relative=false diff --name-status -z \
-#       -M100% --diff-filter=AMR --ignore-submodules=none <merge_base> HEAD
+#       -M100% --diff-filter=AMRT --ignore-submodules=none <merge_base> HEAD
 #
 #   - R (内容が完全に同じ rename): 求めない
 #   - A: is_text_document_path を満たせば求める
-#   - M: is_text_document_path を満たし、かつ is_version_only_change が 0 でなければ求める
+#   - M と T (symlink と通常ファイルの切り替え): is_text_document_path を満たし、かつ
+#     is_version_only_change が 0 でなければ求める
 #   - D: diff-filter で除くため対象外
 #   - 内容も変えた rename は `-M100%` により D と A に分かれ、新しい path の A として扱う
 #   - 一時ファイルを作れない場合と、diff の出力に想定外の status があるか途中で切れている
@@ -215,6 +217,10 @@ record_review_path() {
 
   local record_file
   record_file=$(review_record_file "$git_dir")
+  # 記録ファイルが symlink か通常ファイル以外なら、その先に書かない。
+  if [ -L "$record_file" ] || { [ -e "$record_file" ] && [ ! -f "$record_file" ]; }; then
+    return 0
+  fi
   printf '%s\t%s\t%s\n' "$branch" "$head" "$relative" >>"$record_file" 2>/dev/null || return 0
   return 0
 }
@@ -228,7 +234,7 @@ doc_paths_requiring_review() {
   local listing
   listing=$(_review_records_mktemp) || return 1
   if ! git -C "$target_cwd" -c core.quotePath=false -c diff.relative=false \
-    diff --name-status -z -M100% --diff-filter=AMR --ignore-submodules=none \
+    diff --name-status -z -M100% --diff-filter=AMRT --ignore-submodules=none \
     "$merge_base" HEAD >"$listing" 2>/dev/null; then
     rm -f "$listing"
     return 1
@@ -245,13 +251,13 @@ doc_paths_requiring_review() {
           break
         fi
         ;;
-      A | M)
+      A | M | T)
         if ! IFS= read -r -d '' path; then
           status_code=1
           break
         fi
         is_text_document_path "$path" || continue
-        if [ "$change" = "M" ] && is_version_only_change "$target_cwd" "$merge_base" "$path"; then
+        if [ "$change" != "A" ] && is_version_only_change "$target_cwd" "$merge_base" "$path"; then
           continue
         fi
         printf '%s\0' "$path"

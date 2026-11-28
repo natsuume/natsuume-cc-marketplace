@@ -37,7 +37,7 @@ v0.14.0
 
 ### 検査する文書
 
-origin の default branch (origin/HEAD が指す branch。無ければ origin/master か origin/main) と HEAD の merge-base から HEAD までの差分で、追加 (A) または変更 (M) されたテキスト系文書を検査します。テキスト系文書は、拡張子が `.md` / `.markdown` / `.rst` / `.adoc` (大文字小文字を区別しない) のファイルです。ただし、coding agent が指示として読む Markdown は含めません。`skills/`・`rules/`・`agents/`・`commands/`・`.claude/` などの directory の下にあるファイルと、`CLAUDE.md`・`AGENTS.md` などがこれに当たります。判定には pre-push-review と同じ `is_text_document_path` (`hooks/scripts/lib/text-paths.sh`) を使います。
+origin の default branch (origin/HEAD が指す branch。無ければ origin/master か origin/main) と HEAD の merge-base から HEAD までの差分で、追加 (A) または変更 (M) されたテキスト系文書を検査します。symlink と通常ファイルを切り替えた文書も、変更として検査します。テキスト系文書は、拡張子が `.md` / `.markdown` / `.rst` / `.adoc` (大文字小文字を区別しない) のファイルです。ただし、coding agent が指示として読む Markdown は含めません。`skills/`・`rules/`・`agents/`・`commands/`・`.claude/` などの directory の下にあるファイルと、`CLAUDE.md`・`AGENTS.md` などがこれに当たります。判定には pre-push-review と同じ `is_text_document_path` (`hooks/scripts/lib/text-paths.sh`) を使います。
 
 次の変更は検査しません。
 

@@ -596,6 +596,16 @@ class RecordReviewPathTest(WorkspaceTestCase):
         self.record(inside)
         self.assertEqual(self.all_record_files(), [])
 
+    def test_symlinked_record_file_is_not_written(self) -> None:
+        repository = self.create_repository()
+        outside = self.root / "outside.txt"
+        outside.write_text("", encoding="utf-8")
+        record_file = repository.git_dir() / RECORD_FILE_NAME
+        record_file.symlink_to(outside)
+        self.record(repository.path / "docs" / "a.md")
+        self.assertTrue(record_file.is_symlink())
+        self.assertEqual(outside.read_text(encoding="utf-8"), "")
+
 
 class RecordReviewHookTest(WorkspaceTestCase):
     """record-review.sh: review の起動を検知して記録を書く。"""
@@ -861,6 +871,20 @@ class DocPathsRequiringReviewTest(WorkspaceTestCase):
         self.assertEqual(
             self.entries(self.listing(self.repository.path / "sub")), self.EXPECTED
         )
+
+    def test_type_change_from_a_symlink_requires_a_review(self) -> None:
+        repository = self.create_repository(name="typechange", branch=None)
+        (repository.path / "docs" / "link.md").symlink_to("a.md")
+        repository.commit_all("add a symlinked document")
+        merge_base = repository.git("rev-parse", DEFAULT_BRANCH).strip()
+        repository.git("switch", "-q", "-c", FEATURE_BRANCH)
+        (repository.path / "docs" / "link.md").unlink()
+        repository.write("docs/link.md", "symlink を本物の文書に置き換えました。\n")
+        repository.commit_all("replace the symlink with a document")
+        result = self.call_lib(
+            "doc_paths_requiring_review", str(repository.path), merge_base
+        )
+        self.assertEqual(self.entries(result), ["docs/link.md"])
 
     def test_git_failure_returns_non_zero(self) -> None:
         outside = self.root / "outside"
