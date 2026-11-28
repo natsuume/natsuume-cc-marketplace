@@ -338,7 +338,7 @@ UI (フロントエンド) 実装時の規律を配送するプラグインで�
 
 テックブログ・技術書・社内技術文書の執筆を支援し、文章作成一般のルールを提供するプラグインです。成果物として書く日本語の文章すべて (チャットでの応答を除く) に適用する文章作成一般のルールを `rules/general-writing.md` に、natsuume の過去執筆物から抽象化した技術文書の執筆ルール (文体コア + 書籍・ブログ・社内技術文書の媒体プロファイル) を `rules/writing-rules.md` に配置します。2 層の要点をまとめた `rules/core-summary.md` を SessionStart で常時注入します。詳細ルールは共有 Skills が同じルールファイルから読みます。
 
-現時点では rules 配置 + SessionStart コア注入 hook + outline skill (章立ての壁打ち + インファイルスケルトン書き込み) + draft skill (スケルトンからのたたき台一括生成 + 未検証事項の TODO 明示) + review skill (文体・構成・技術的/事実の正確さ・表記の 4 観点レビュー。技術文書以外の文章も対象) を提供します。文書ファイルと PR・issue の本文の地の文を書いた・書き換えたときは、完了とする前に review を 1 回実行し、指摘を反映するよう文章作成一般のルールで定めています。
+現時点では rules 配置 + SessionStart コア注入 hook + review の記録と push gate の hook + outline skill (章立ての壁打ち + インファイルスケルトン書き込み) + draft skill (スケルトンからのたたき台一括生成 + 未検証事項の TODO 明示) + review skill (文体・構成・技術的/事実の正確さ・表記の 4 観点レビュー。技術文書以外の文章も対象) を提供します。文書ファイルと PR・issue の本文の地の文を書いた・書き換えたときは、完了とする前に review を 1 回実行し、指摘を反映するよう文章作成一般のルールで定めています。branch で追加・変更したテキスト系文書に review の記録が無いと、push gate が `git push` を止めます (記録の付き方と照合の規則は plugin README を参照)。
 
 ### 機能
 
@@ -347,6 +347,8 @@ UI (フロントエンド) 実装時の規律を配送するプラグインで�
 | Hook 名 | イベント | 説明 |
 |---------|---------|------|
 | `inject-core` | SessionStart | `rules/core-summary.md` と `rules/` の絶対パス (`(参照パス)` 行) を `additionalContext` として常時注入する |
+| `record-review` | PostToolUse (`Skill`) / UserPromptExpansion | `/natsuume-writing:review` を起動したとき、引数に書かれた既存の文書ファイルの path を、そのファイルの work tree の git-dir に branch ごとに記録する |
+| `block-unreviewed-doc-push` | PreToolUse (`Bash`) | `git push` のとき、branch で追加・変更したテキスト系文書のうち review の記録が無いものがあれば deny し、`/natsuume-writing:review <path...>` を案内する |
 
 #### Skills
 

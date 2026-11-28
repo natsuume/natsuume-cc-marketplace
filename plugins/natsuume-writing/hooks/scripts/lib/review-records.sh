@@ -24,18 +24,22 @@
 # extract_review_paths <cwd> <args>
 #   args の文字列 S から、既存の通常ファイル (`-f`。symlink は辿る) を指す部分文字列を取り出し、
 #   解決した path を 1 行 1 件で stdout に出す。終了コードは 0。
+#   - 見るのは args の先頭の REVIEW_ARGS_MAX_LENGTH (4096) byte だけで、それより後ろは切り捨てる
 #   - path 文字: ASCII の `A`〜`Z` `a`〜`z` `0`〜`9` `.` `_` `/` `~` `-`。照合は文字を明示的に
 #     列挙した case のパターンで書く (`[a-z]` の範囲や `[[:alnum:]]` は locale で意味が変わる
 #     ため使わない)
 #   - 開始位置 i は、i = 0 か、直前の文字 S[i-1] が path 文字でない位置 (空白・日本語・引用符・
 #     バッククォート・括弧・`@`・`,` 等の後)。`/` の直後からは始めない
 #   - 開始位置 i では、S[i..e) のうち末尾がテキスト系文書の拡張子 (`.md` / `.markdown` / `.rst` /
-#     `.adoc`。大文字小文字を区別しない) で終わるものを、長い順に試す。LF か TAB を含む候補は
-#     試さない
+#     `.adoc`。大文字小文字を区別しない) で終わり、長さが REVIEW_PATH_MAX_LENGTH (1024) byte
+#     以下のものを、長い順に試す。LF か TAB を含む候補は試さない
 #   - 候補の解決: `/` で始まれば絶対 path、`~/` で始まれば先頭の `~/` を `$HOME/` に置き換え、
 #     それ以外は `<cwd>/<候補>`。解決した path が `-f` なら一致
 #   - 一致したら解決した path を出し、i = e から走査を続ける。一致しなければ i + 1 に進む
-#   - `LC_ALL=C` と UTF-8 の locale で同じ結果になる (path 文字が ASCII だけのため)
+#   - `LC_ALL=C` と UTF-8 の locale で同じ結果になる。path 文字が ASCII だけのため、関数の中では
+#     LC_ALL=C にしてバイト単位で走査し、UTF-8 の文字の途中 (2 byte 目以降) からは始めない。
+#     UTF-8 の locale で文字単位に走査したときと同じ開始位置になり、呼び出し側の locale に
+#     依らず同じバイト列を出す
 #
 # record_review_path <解決済みの file path>
 #   file が属する work tree の記録ファイルに 1 行を追記する。終了コードは 0 (記録しない場合も
@@ -63,16 +67,21 @@
 #   - M: is_text_document_path を満たし、かつ is_version_only_change が 0 でなければ求める
 #   - D: diff-filter で除くため対象外
 #   - 内容も変えた rename は `-M100%` により D と A に分かれ、新しい path の A として扱う
+#   - 一時ファイルを作れない場合と、diff の出力に想定外の status があるか途中で切れている
+#     場合も非 0 を返す
 #
 # is_version_only_change <target_cwd> <merge_base> <path>
 #   `git -C <target_cwd> cat-file blob <merge_base>:<path>` と `HEAD:<path>` のそれぞれを
 #   `sed -E 's/[0-9]+\.[0-9]+\.[0-9]+/X.Y.Z/g'` に通した結果が一致すれば 0 (版数だけの変更)、
-#   一致しなければ 1。cat-file が失敗したら 1 (記録を求める側に倒す)。
+#   一致しなければ 1。cat-file・sed・一時ファイルの作成が失敗したら 1 (記録を求める側に倒す)。
+#   sed は LC_ALL=C で動かす (`[0-9]` を ASCII の数字に限り、UTF-8 として不正なバイト列でも
+#   失敗させない)。内容は一時ファイルに受けて比べる (`$(...)` は末尾の改行を落とすため)。
 #
 # has_review_record <git_dir> <branch> <base_branch> <merge_base> <path>
 #   記録ファイルの行 (b, h, p) のうち、p が path と完全に一致し、かつ「b が branch」または
 #   「b が base_branch で h が merge_base」のものがあれば 0 (review 済み)、無ければ 1。
-#   記録ファイルが無い・読めない場合も 1。
+#   記録ファイルが無い・読めない場合も 1。比較は文字列の完全一致で行う (glob として解釈しない)。
+#   h が空の行を正しく分けるため、行は TAB を IFS にした read ではなく文字列の展開で分ける。
 #
 # review_record_file <git_dir>
 #   記録ファイルの path (`<git_dir>/.claude-natsuume-writing-reviewed`) を stdout に出す。
@@ -88,28 +97,237 @@ source "$_REVIEW_RECORDS_LIB_DIR/text-paths.sh"
 
 REVIEW_RECORD_FILE_NAME=".claude-natsuume-writing-reviewed"
 
-# extract_review_paths <cwd> <args> (契約はファイルヘッダ)
-extract_review_paths() {
-  return 0
+# extract_review_paths が見る args の長さと、取り出す 1 つの path の長さの上限 (byte)。
+REVIEW_ARGS_MAX_LENGTH=4096
+REVIEW_PATH_MAX_LENGTH=1024
+
+# _review_records_mktemp
+# 一時ファイルを作り、その path を stdout に出す。作れなければ非 0。
+_review_records_mktemp() {
+  mktemp "${TMPDIR:-/tmp}/natsuume-writing-review.XXXXXX" 2>/dev/null
 }
+
+# _review_records_is_continuation_byte <1 byte の文字列>
+# UTF-8 の 2 byte 目以降 (0x80〜0xBF) なら 0。LC_ALL=C の中で呼ぶ。printf の `'c` の値が符号付きの
+# char として返された場合に備えて、負の値の範囲 (-128〜-65) も見る。
+_review_records_is_continuation_byte() {
+  local code
+  printf -v code '%d' "'$1" 2>/dev/null || return 1
+  ((code >= 128 && code <= 191)) || ((code >= -128 && code <= -65))
+}
+
+# extract_review_paths <cwd> <args> (契約はファイルヘッダ)
+# 本体を subshell にして、LC_ALL=C の設定を関数の中だけに留める。候補の終端になりうる位置
+# (拡張子で終わる位置) を先に 1 回の走査で集め、開始位置ごとにその中から長い順に試す。
+extract_review_paths() (
+  LC_ALL=C
+  local cwd="$1"
+  local text="${2:0:REVIEW_ARGS_MAX_LENGTH}"
+  local length=${#text}
+  local tab=$'\t'
+  local newline=$'\n'
+
+  local -a ends=()
+  local position=0
+  while ((position < length)); do
+    if [ "${text:position:1}" = "." ]; then
+      case "${text:position+1:8}" in
+        [mM][aA][rR][kK][dD][oO][wW][nN]*) ends+=("$((position + 9))") ;;
+        [aA][dD][oO][cC]*) ends+=("$((position + 5))") ;;
+        [rR][sS][tT]*) ends+=("$((position + 4))") ;;
+        [mM][dD]*) ends+=("$((position + 3))") ;;
+      esac
+    fi
+    position=$((position + 1))
+  done
+
+  local start=0 next index end candidate resolved
+  while ((start < length)); do
+    next=$((start + 1))
+    if ((start > 0)); then
+      case "${text:start-1:1}" in
+        [ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/~-]) start=$next; continue ;;
+      esac
+    fi
+    if _review_records_is_continuation_byte "${text:start:1}"; then
+      start=$next
+      continue
+    fi
+    index=$((${#ends[@]} - 1))
+    while ((index >= 0)); do
+      end=${ends[index]}
+      index=$((index - 1))
+      ((end > start)) || break
+      ((end - start <= REVIEW_PATH_MAX_LENGTH)) || continue
+      candidate="${text:start:end-start}"
+      case "$candidate" in
+        *"$tab"* | *"$newline"*) continue ;;
+        *.[mM][dD] | *.[mM][aA][rR][kK][dD][oO][wW][nN] | *.[rR][sS][tT] | *.[aA][dD][oO][cC]) ;;
+        *) continue ;;
+      esac
+      case "$candidate" in
+        /*) resolved="$candidate" ;;
+        \~/*) resolved="$HOME/${candidate:2}" ;;
+        *) resolved="$cwd/$candidate" ;;
+      esac
+      if [ -f "$resolved" ]; then
+        printf '%s\n' "$resolved"
+        next=$end
+        break
+      fi
+    done
+    start=$next
+  done
+  return 0
+)
 
 # record_review_path <解決済みの file path> (契約はファイルヘッダ)
 record_review_path() {
+  local file="$1"
+  local dir="${file%/*}"
+  local base="${file##*/}"
+  case "$file" in
+    */*) [ -n "$dir" ] || dir="/" ;;
+    *) dir="." ;;
+  esac
+  [ -n "$base" ] || return 0
+
+  local inside
+  inside=$(git -C "$dir" rev-parse --is-inside-work-tree 2>/dev/null) || return 0
+  [ "$inside" = "true" ] || return 0
+  local prefix
+  prefix=$(git -C "$dir" rev-parse --show-prefix 2>/dev/null) || return 0
+  local git_dir
+  git_dir=$(git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null) || return 0
+  [ -n "$git_dir" ] || return 0
+  local branch
+  branch=$(git -C "$dir" symbolic-ref --short -q HEAD 2>/dev/null) || return 0
+  [ -n "$branch" ] || return 0
+  local head
+  head=$(git -C "$dir" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null) || head=""
+
+  local relative="${prefix}${base}"
+  local tab=$'\t'
+  local newline=$'\n'
+  case "$relative" in
+    *"$tab"* | *"$newline"*) return 0 ;;
+  esac
+
+  local record_file
+  record_file=$(review_record_file "$git_dir")
+  printf '%s\t%s\t%s\n' "$branch" "$head" "$relative" >>"$record_file" 2>/dev/null || return 0
   return 0
 }
 
 # doc_paths_requiring_review <target_cwd> <merge_base> (契約はファイルヘッダ)
+# diff の出力は NUL 区切りで、shell の変数には NUL を入れられないため、一時ファイルに受けて
+# から読む。一時ファイルは関数を抜ける前に消す (source する script の trap には触れない)。
 doc_paths_requiring_review() {
-  return 0
+  local target_cwd="$1"
+  local merge_base="$2"
+  local listing
+  listing=$(_review_records_mktemp) || return 1
+  if ! git -C "$target_cwd" -c core.quotePath=false -c diff.relative=false \
+    diff --name-status -z -M100% --diff-filter=AMR --ignore-submodules=none \
+    "$merge_base" HEAD >"$listing" 2>/dev/null; then
+    rm -f "$listing"
+    return 1
+  fi
+
+  local status_code=0
+  local change path source_path
+  while IFS= read -r -d '' change; do
+    case "$change" in
+      R*)
+        # 内容が同じ rename (`-M100%` で R になるもの) は記録を求めない。
+        if ! IFS= read -r -d '' source_path || ! IFS= read -r -d '' path; then
+          status_code=1
+          break
+        fi
+        ;;
+      A | M)
+        if ! IFS= read -r -d '' path; then
+          status_code=1
+          break
+        fi
+        is_text_document_path "$path" || continue
+        if [ "$change" = "M" ] && is_version_only_change "$target_cwd" "$merge_base" "$path"; then
+          continue
+        fi
+        printf '%s\0' "$path"
+        ;;
+      *)
+        status_code=1
+        break
+        ;;
+    esac
+  done <"$listing"
+  rm -f "$listing"
+  return "$status_code"
 }
 
 # is_version_only_change <target_cwd> <merge_base> <path> (契約はファイルヘッダ)
 is_version_only_change() {
-  return 1
+  local target_cwd="$1"
+  local merge_base="$2"
+  local path="$3"
+  local before after
+  before=$(_review_records_mktemp) || return 1
+  if ! after=$(_review_records_mktemp); then
+    rm -f "$before"
+    return 1
+  fi
+
+  local status_code=1
+  if _review_records_normalized_blob "$target_cwd" "${merge_base}:${path}" "$before" &&
+    _review_records_normalized_blob "$target_cwd" "HEAD:${path}" "$after" &&
+    cmp -s "$before" "$after"; then
+    status_code=0
+  fi
+  rm -f "$before" "$after"
+  return "$status_code"
+}
+
+# _review_records_normalized_blob <target_cwd> <object> <output_file>
+# blob の内容の版数 (X.Y.Z の形の数字) を `X.Y.Z` に置き換えて output_file に書く。
+# git と sed のどちらかが失敗したら非 0。
+_review_records_normalized_blob() {
+  git -C "$1" cat-file blob "$2" 2>/dev/null |
+    LC_ALL=C sed -E 's/[0-9]+\.[0-9]+\.[0-9]+/X.Y.Z/g' >"$3" 2>/dev/null
+  local -a statuses=("${PIPESTATUS[@]}")
+  [ "${statuses[0]}" -eq 0 ] && [ "${statuses[1]}" -eq 0 ]
 }
 
 # has_review_record <git_dir> <branch> <base_branch> <merge_base> <path> (契約はファイルヘッダ)
 has_review_record() {
+  local git_dir="$1"
+  local branch="$2"
+  local base_branch="$3"
+  local merge_base="$4"
+  local path="$5"
+  local record_file
+  record_file=$(review_record_file "$git_dir")
+  [ -f "$record_file" ] || return 1
+
+  local tab=$'\t'
+  local line rest recorded_branch recorded_head recorded_path
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      *"$tab"*"$tab"*) ;;
+      *) continue ;;
+    esac
+    recorded_branch="${line%%"$tab"*}"
+    rest="${line#*"$tab"}"
+    recorded_head="${rest%%"$tab"*}"
+    recorded_path="${rest#*"$tab"}"
+    [ "$recorded_path" = "$path" ] || continue
+    if [ "$recorded_branch" = "$branch" ]; then
+      return 0
+    fi
+    if [ "$recorded_branch" = "$base_branch" ] && [ "$recorded_head" = "$merge_base" ]; then
+      return 0
+    fi
+  done <"$record_file"
   return 1
 }
 

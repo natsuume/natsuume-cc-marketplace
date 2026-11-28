@@ -36,17 +36,20 @@
 #      (1 回の Bash 呼び出しに push は 1 つ)
 #   6. push の token に `-h` / `--help` / `--dry-run` / `-n` があれば exit 0
 #   7. push の token を `push` の後ろから走査する。値を取る `-o` / `--push-option` /
-#      `--receive-pack` / `--exec` / `--repo` は値ごと飛ばし、`--repo=*` は remote の指定と
-#      みなす。`--` の後ろは option として扱わない
+#      `--receive-pack` / `--exec` / `--repo` は値ごと飛ばす。`--repo=*` と `--repo <値>` は
+#      remote の指定とみなす。`--` の後ろは option として扱わない
 #      - `--delete` / `-d` が option の位置にあれば exit 0
 #      - option 以外の最初の token を remote、残りを refspec とする。refspec が 1 つ以上あり、
-#        すべてが削除 (`:dst`) か既存の tag (`+` を剥がした src が `refs/tags/<src>` として
-#        存在する) なら exit 0
+#        すべてが削除 (`:dst`) なら exit 0
+#      - 削除以外の refspec があれば、手順 9 の後で tag かどうかを確かめる
 #      - それ以外は現在の branch の push として以降の検査に進む。別 branch の refspec・`--all`
 #        等の拒否はしない (pre-push-review の gate に任せる)
 #   8. resolve_push_target で target cwd を求める。失敗したら deny (target を決定的に解析
 #      できない形)
-#   9. `git -C <target> rev-parse --absolute-git-dir` が失敗したら deny (git repo ではない)
+#   9. `git -C <target> rev-parse --absolute-git-dir` が失敗したら deny (git repo ではない)。
+#      手順 7 で残した refspec がすべて削除か既存の tag (`+` を剥がした src が `refs/tags/<src>`
+#      として存在する。`git show-ref --verify` で確かめる) なら exit 0。tag の有無は target の
+#      repo で確かめるため、target を求めた後に行う
 #  10. `git -C <target> symbolic-ref --short HEAD` が失敗したら (detached HEAD) exit 0。
 #      branch が `master` / `main` なら exit 0
 #  11. detect_base_branch <target> が失敗したら deny (default branch を解決できない。
@@ -70,5 +73,351 @@
 # 利用者は repo の持ち主本人であり、記録ファイルや ref などのローカルの状態を意図的に細工する
 # ことは想定しない。
 
-cat >/dev/null
+INPUT=$(cat)
+
+# 大半の Bash 呼び出しは git push と無関係。jq を起動する前に粗いフィルタで抜ける。
+case "$INPUT" in
+  *git*push*|*push*git*) ;;
+  *) exit 0 ;;
+esac
+
+if ! command -v jq >/dev/null 2>&1; then
+  printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"プッシュをブロックしました。 jq が見つからないため、文書の review の記録 (natsuume-writing の push gate) を確かめられません。 jq をインストールしてから、もう一度 git push を実行してください。"}}'
+  exit 0
+fi
+
+COMMAND=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty')
+if [ -z "$COMMAND" ]; then
+  exit 0
+fi
+
+# bash `$(...)` の trailing-LF trim で消えた `\<LF>` を復元 (詳細は cmd-parser.sh の
+# 「末尾 `\<LF>` 復元の caller 側 inline パターン」 セクション)。
+case "$COMMAND" in *\\) COMMAND="${COMMAND}"$'\n' ;; esac
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/cmd-parser.sh
+source "$SCRIPT_DIR/lib/cmd-parser.sh"
+# shellcheck source=lib/target-resolver.sh
+source "$SCRIPT_DIR/lib/target-resolver.sh"
+# shellcheck source=lib/diff-hash.sh
+source "$SCRIPT_DIR/lib/diff-hash.sh"
+# shellcheck source=lib/review-records.sh
+source "$SCRIPT_DIR/lib/review-records.sh"
+
+case "$COMMAND" in
+  *\\$'\n'*) COMMAND=$(normalize_line_continuations_to_space "$COMMAND") ;;
+esac
+
+deny() {
+  jq -n --arg reason "$1" '{
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: $reason
+    }
+  }'
+}
+
+# `&` を含む shell redirection (`2>&1` / `&>file` / `<<EOF` 等) を空白に置き換える。式と理由は
+# pre-push-review の block-pre-push.sh の同じ処理と同じ (cmd-parser は `&` を一律 separator と
+# して扱うため、redirection の `&` を separator と誤認しないようにする)。
+COMMAND=$(printf '%s' "$COMMAND" \
+  | sed -E 's/[0-9]?(&>>|&>|>>|>\&|<\&|<<<|<<|<>)[[:space:]]*[A-Za-z0-9_./=+@:-]*/ /g')
+
+SEGMENTS=()
+while IFS= read -r line; do
+  if [[ "$line" == SEP:* ]]; then
+    continue
+  fi
+  SEGMENTS+=("$line")
+done < <(split_command "$COMMAND")
+
+# token の単位で `git [global option] push` の segment を数える (block-pre-push.sh と同じ走査)。
+# quote の中の `git push` の文字列 (`grep "git push" README` 等) は数えない。caller の変数名は
+# cmd-parser.sh の skip_env_assignments / tokenize_segment の local 変数と衝突しないものを使う。
+PUSH_SEGMENT=""
+PUSH_SEGMENT_COUNT=0
+PUSH_SEGMENT_INDEX=-1
+_psidx=0
+for line in "${SEGMENTS[@]}"; do
+  declare -a _toks
+  tokenize_segment "$line" _toks
+  _pidx=0
+  _pn=${#_toks[@]}
+  skip_env_assignments _toks _pidx
+  if [ "$_pidx" -lt "$_pn" ]; then
+    _first="$(unquote_token "${_toks[$_pidx]}")"
+    case "$_first" in
+      git|*/git) _is_git=1 ;;
+      *) _is_git=0 ;;
+    esac
+    if [ "$_is_git" -eq 1 ]; then
+      _pidx=$((_pidx+1))
+      while [ "$_pidx" -lt "$_pn" ]; do
+        _opt="$(unquote_token "${_toks[$_pidx]}")"
+        case "$_opt" in
+          -C|--git-dir|--work-tree|-c|--config|--config-env)
+            _pidx=$((_pidx+2)); continue ;;
+          --git-dir=*|--work-tree=*) _pidx=$((_pidx+1)); continue ;;
+          -*) _pidx=$((_pidx+1)); continue ;;
+          push)
+            PUSH_SEGMENT_COUNT=$((PUSH_SEGMENT_COUNT+1))
+            if [ -z "$PUSH_SEGMENT" ]; then
+              PUSH_SEGMENT="$line"
+              PUSH_SEGMENT_INDEX=$_psidx
+            fi
+            break ;;
+          *) break ;;
+        esac
+      done
+    fi
+  fi
+  unset _toks
+  _psidx=$((_psidx+1))
+done
+
+if [ "$PUSH_SEGMENT_COUNT" -eq 0 ]; then
+  exit 0
+fi
+
+if [ "$PUSH_SEGMENT_COUNT" -gt 1 ]; then
+  REASON=$(cat <<'EOF'
+プッシュをブロックしました。同一 Bash 呼び出し内に複数の `git push` 呼び出しが含まれています (natsuume-writing の push gate は、push 1 つごとに文書の review の記録を確かめるため)。
+
+`git push` は単独の Bash コマンドとして実行し、後続の push は別の Bash 呼び出しに分けてください。
+EOF
+)
+  deny "$REASON"
+  exit 0
+fi
+
+# `--help` / `-h` / `--dry-run` / `-n` は実際の push をしないため検査しない。
+declare -a PUSH_TOKENS
+tokenize_segment "$PUSH_SEGMENT" PUSH_TOKENS
+for tok in "${PUSH_TOKENS[@]}"; do
+  t="$(unquote_token "$tok")"
+  case "$t" in
+    -h|--help|--dry-run|-n) exit 0 ;;
+  esac
+done
+
+# push の token を走査し、remote と refspec を分ける。
+REFSPECS=()
+SAW_GIT=0
+SAW_PUSH=0
+SAW_REMOTE=0
+PUSH_OPTIONS_ENDED=0
+_SKIP_NEXT=0
+for tok in "${PUSH_TOKENS[@]}"; do
+  t="$(unquote_token "$tok")"
+  # 直前の token が値を取る option だったときは、この token はその値なので飛ばす。
+  if [ "$_SKIP_NEXT" -eq 1 ]; then
+    _SKIP_NEXT=0
+    continue
+  fi
+  # env-var の prefix と git の前の token を飛ばす。path を付けた git (`/usr/bin/git`) も認める。
+  if [ "$SAW_GIT" -eq 0 ]; then
+    case "$t" in
+      git|*/git) SAW_GIT=1 ;;
+    esac
+    continue
+  fi
+  # git の global option を飛ばして push に進む。
+  if [ "$SAW_PUSH" -eq 0 ]; then
+    case "$t" in
+      -C|--git-dir|--work-tree|-c|--config|--config-env) _SKIP_NEXT=1 ;;
+      push) SAW_PUSH=1 ;;
+    esac
+    continue
+  fi
+  if [ "$PUSH_OPTIONS_ENDED" -eq 0 ]; then
+    case "$t" in
+      --) PUSH_OPTIONS_ENDED=1; continue ;;
+      --delete|-d) exit 0 ;;
+      -o|--push-option|--receive-pack|--exec) _SKIP_NEXT=1; continue ;;
+      --repo) _SKIP_NEXT=1; SAW_REMOTE=1; continue ;;
+      --repo=*) SAW_REMOTE=1; continue ;;
+      -*) continue ;;
+    esac
+  fi
+  if [ "$SAW_REMOTE" -eq 0 ]; then
+    SAW_REMOTE=1
+    continue
+  fi
+  REFSPECS+=("$t")
+done
+
+# refspec がすべて削除 (`:dst`) なら、commit を送らないため検査しない。削除以外の refspec の
+# うち tag かどうかを確かめるものは、target を求めた後に確かめる。
+NON_DELETION_REFSPECS=()
+for refspec in "${REFSPECS[@]}"; do
+  case "${refspec#+}" in
+    :?*) ;;
+    *) NON_DELETION_REFSPECS+=("$refspec") ;;
+  esac
+done
+if [ "${#REFSPECS[@]}" -gt 0 ] && [ "${#NON_DELETION_REFSPECS[@]}" -eq 0 ]; then
+  exit 0
+fi
+
+# target cwd を求める。解析できない形 (subshell / pushd / wrapper 等) は deny する。
+TARGET_CWD=""
+if ! TARGET_CWD=$(resolve_push_target "$PUSH_SEGMENT_INDEX" "${SEGMENTS[@]}"); then
+  REASON=$(cat <<'EOF'
+プッシュをブロックしました。 natsuume-writing の push gate の parser では、push する repository (target cwd) を決定的に解析できない形が含まれています。
+
+サポート外の例:
+  - push の前の `pushd` / `popd` (本 parser は stack 保持していない)
+  - push の前の `export GIT_DIR=...` / `declare GIT_DIR=...` 等の env-var 永続化
+  - push の前のサブシェル `(...)` / ブレースグループ `{...}` / `builtin` / `command` / `eval` / `exec`
+  - `--work-tree=...` / `GIT_WORK_TREE=...` (work tree override)
+
+`git push` を直接実行するか、対応している `cd dir && git push` / `git -C dir push` /
+`GIT_DIR=path/.git git push` 形式で連結してください。
+EOF
+)
+  deny "$REASON"
+  exit 0
+fi
+
+if ! GIT_DIR_PATH=$(git -C "$TARGET_CWD" rev-parse --absolute-git-dir 2>/dev/null) || [ -z "$GIT_DIR_PATH" ]; then
+  REASON=$(cat <<EOF
+プッシュをブロックしました。解決された target cwd \`${TARGET_CWD}\` が git リポジトリではありません。
+
+\`cd <dir> && git push\` / \`git -C <dir> push\` 等で指定したパスが正しい git リポジトリを指しているか確認してください。
+EOF
+)
+  deny "$REASON"
+  exit 0
+fi
+
+# 削除以外の refspec がすべて既存の tag なら、branch の差分を送らないため検査しない。
+if [ "${#NON_DELETION_REFSPECS[@]}" -gt 0 ]; then
+  ONLY_TAGS=1
+  for refspec in "${NON_DELETION_REFSPECS[@]}"; do
+    source_ref="${refspec#+}"
+    source_ref="${source_ref%%:*}"
+    if [ -z "$source_ref" ] ||
+      ! git -C "$TARGET_CWD" show-ref --verify --quiet "refs/tags/$source_ref" 2>/dev/null; then
+      ONLY_TAGS=0
+      break
+    fi
+  done
+  if [ "$ONLY_TAGS" -eq 1 ]; then
+    exit 0
+  fi
+fi
+
+# detached HEAD と default branch (master/main) の上の push は検査しない。
+BRANCH=$(git -C "$TARGET_CWD" symbolic-ref --short HEAD 2>/dev/null) || exit 0
+case "$BRANCH" in
+  master|main) exit 0 ;;
+esac
+
+if ! BASE=$(detect_base_branch "$TARGET_CWD") || [ -z "$BASE" ]; then
+  REASON=$(cat <<EOF
+プッシュをブロックしました。 target (\`${TARGET_CWD}\`) の default branch が解決できません。
+
+natsuume-writing の push gate は、branch で追加・変更した文書を求めるのに default branch (origin/HEAD or origin/master / origin/main) を必要とします。 以下のいずれかを設定してください:
+
+  - \`git -C "${TARGET_CWD}" remote set-head origin --auto\` で origin/HEAD を自動設定
+  - \`git -C "${TARGET_CWD}" remote set-head origin <branch-name>\` で明示設定 (例: develop)
+  - origin remote が無い場合は \`git -C "${TARGET_CWD}" remote add origin <url>\` で追加
+
+設定後に再度 \`git push\` を試してください。
+EOF
+)
+  deny "$REASON"
+  exit 0
+fi
+
+if ! MERGE_BASE=$(git -C "$TARGET_CWD" merge-base "refs/remotes/origin/${BASE}" HEAD 2>/dev/null) || [ -z "$MERGE_BASE" ]; then
+  REASON=$(cat <<EOF
+プッシュをブロックしました。 origin/${BASE} と HEAD の merge-base を解決できません (\`git -C "${TARGET_CWD}" merge-base refs/remotes/origin/${BASE} HEAD\` が失敗しました)。
+
+考えられる原因:
+  - 孤児ブランチ (origin/${BASE} と共通祖先を持たない unrelated history)
+  - shallow clone で merge-base が欠落している
+  - origin/${BASE} ref が破損している
+
+対応:
+  - 通常の branch (master/main から派生) で作業しているか確認する
+  - shallow clone の場合は \`git -C "${TARGET_CWD}" fetch --unshallow\` で履歴を完全に取得する
+  - origin/${BASE} を更新する: \`git -C "${TARGET_CWD}" fetch origin ${BASE}\`
+EOF
+)
+  deny "$REASON"
+  exit 0
+fi
+
+deny_git_failure() {
+  local step="$1"
+  REASON=$(cat <<EOF
+プッシュをブロックしました。 ${step} が失敗したため、review の記録が必要な文書を確かめられません。
+
+target: ${TARGET_CWD}
+ブランチ: ${BRANCH} (基準: origin/${BASE}、merge-base: ${MERGE_BASE})
+
+\`git -C "${TARGET_CWD}" status\` などで repository の状態を確認してから、もう一度 git push を実行してください。
+EOF
+)
+  deny "$REASON"
+}
+
+# 記録を求める文書の一覧 (NUL 区切り) を一時ファイルに受ける。
+if ! DOCUMENT_LISTING=$(mktemp "${TMPDIR:-/tmp}/natsuume-writing-push-gate.XXXXXX" 2>/dev/null); then
+  deny_git_failure "一時ファイルの作成"
+  exit 0
+fi
+if ! doc_paths_requiring_review "$TARGET_CWD" "$MERGE_BASE" >"$DOCUMENT_LISTING"; then
+  rm -f "$DOCUMENT_LISTING"
+  deny_git_failure "branch の差分の取得 (\`git diff --name-status ${MERGE_BASE} HEAD\`)"
+  exit 0
+fi
+
+UNREVIEWED=()
+while IFS= read -r -d '' document_path; do
+  if ! has_review_record "$GIT_DIR_PATH" "$BRANCH" "$BASE" "$MERGE_BASE" "$document_path"; then
+    UNREVIEWED+=("$document_path")
+  fi
+done <"$DOCUMENT_LISTING"
+rm -f "$DOCUMENT_LISTING"
+
+if [ "${#UNREVIEWED[@]}" -eq 0 ]; then
+  exit 0
+fi
+
+if ! TOPLEVEL=$(git -C "$TARGET_CWD" rev-parse --show-toplevel 2>/dev/null) || [ -z "$TOPLEVEL" ]; then
+  deny_git_failure "work tree の root の取得 (\`git rev-parse --show-toplevel\`)"
+  exit 0
+fi
+
+DOCUMENT_LIST=""
+REVIEW_ARGUMENTS=""
+for document_path in "${UNREVIEWED[@]}"; do
+  DOCUMENT_LIST="${DOCUMENT_LIST}  - ${TOPLEVEL}/${document_path}"$'\n'
+  REVIEW_ARGUMENTS="${REVIEW_ARGUMENTS} ${TOPLEVEL}/${document_path}"
+done
+RECORD_FILE=$(review_record_file "$GIT_DIR_PATH")
+
+REASON=$(cat <<EOF
+プッシュをブロックしました。 この branch で追加・変更した文書に、/natsuume-writing:review を実行した記録がありません。
+
+target: ${TARGET_CWD}
+ブランチ: ${BRANCH} (基準: origin/${BASE}、merge-base: ${MERGE_BASE})
+記録ファイル: ${RECORD_FILE}
+
+review の記録が無い文書:
+${DOCUMENT_LIST}
+次の形で review を実行し、指摘を反映してから、もう一度 git push を実行してください:
+
+  /natsuume-writing:review${REVIEW_ARGUMENTS}
+
+Skill tool で起動するときは、args に上記の path を書いてください。args に path が無いと記録が付きません。
+
+記録は branch ごとに付きます。default branch (${BASE}) の上で付けた記録は、記録したときの HEAD が上記の merge-base と一致する場合だけ数えます。版数 (X.Y.Z の形の数字) だけを変えた文書と、内容を変えずに rename した文書は、review の対象外です。
+EOF
+)
+deny "$REASON"
 exit 0
