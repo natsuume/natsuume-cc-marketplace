@@ -6,9 +6,9 @@
 # 引き続き要求する)。
 #
 # canonical は pre-push-review (`plugins/pre-push-review/hooks/scripts/lib/text-paths.sh`) で、
-# pre-push-codex-review と pre-merge-cross-review の `hooks/scripts/lib/` に byte-identical な
-# コピーを置く。コピー先の plugin が持たない lib もあるため、他の lib に依存せず単独で source
-# できる状態を保つ。
+# 他の plugin の `hooks/scripts/lib/` に byte-identical なコピーを置く (コピー先は
+# tests/test_shared_lib_copies.py と tests/test_pre_merge_lib_copies.py が検査する)。コピー先の
+# plugin が持たない lib もあるため、他の lib に依存せず単独で source できる状態を保つ。
 #
 # Linux (WSL2) と macOS の bash 3.2 の両方で動く書き方にする (`${var,,}` 等の大文字小文字
 # 変換の展開・連想配列・GNU 固有のコマンドオプションを使わない)。
@@ -66,7 +66,7 @@
 #
 # ## 利用側
 #
-# gate と wrapper は is_text_only_range_in を、完全な ref 名の base と head で呼ぶ。
+# is_text_only_range_in を使う gate と wrapper は、完全な ref 名の base と head で呼ぶ。
 #
 #   - pre-push-review の push gate (block-pre-push.sh): 空 push の skip の直後に、
 #     detect_base_branch (diff-hash.sh) が返す base branch 名から作る
@@ -84,6 +84,9 @@
 #   - pre-merge-cross-review の wrapper (run-pre-merge-codex-review.sh): base の検証の後、
 #     `refs/remotes/origin/<base>` と HEAD で判定し、0 なら codex review を起動せず、stdout に
 #     `Review skipped: text-only changes` の 1 行を出して exit 0 で終わる (記録は書かない)
+#   - natsuume-writing の push gate (block-unreviewed-doc-push.sh): is_text_only_range_in は
+#     使わず、is_text_document_path だけを使う。branch で追加・変更された文書のうち、
+#     review の記録を求めるものを選ぶ
 
 # is_text_document_path <repo 相対 path>
 # path がテキスト系文書 (定義はファイルヘッダの「テキスト系文書の定義」) なら 0、それ以外は
