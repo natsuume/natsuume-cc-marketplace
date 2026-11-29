@@ -1788,6 +1788,8 @@ class SessionRulesContractTest(unittest.TestCase):
             "SubagentHandback",
             "SubagentStop",
             "完了扱いにしない",
+            "work tree のファイルと git の状態を変更しない",
+            "workspace-modified",
             "AskUserQuestion",
             "相談のために wrapper",
             "Bash で直接実行しない",

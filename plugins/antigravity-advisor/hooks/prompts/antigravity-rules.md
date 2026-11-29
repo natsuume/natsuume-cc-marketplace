@@ -60,6 +60,7 @@
 - 起動 mode は Claude Code が決めるため、Agent call で起動 mode を指定しない
 - runner の report は completion notification (auto mode では SubagentHandback、それ以外では SubagentStop) で後続の turn に届く。main session は通知を受け取ってから report を処理する
 - runner の report が返るまでタスクを完了扱いにしない (「起動した」とだけユーザへ報告して打ち切らない)
+- report を待つ間は、相談対象の work tree のファイルと git の状態を変更しない。wrapper は相談の前後の変化を、誰が変えたかを区別せずに検知し、`Status: execution-failed` (`workspace-modified`) を返して助言を捨てる
 - runner の起動が classifier に拒否された場合は、同じ起動を繰り返さず、`AskUserQuestion` でユーザの許可を得てから再起動する
 
 **境界**: 相談以外で agy を使う経路 (antigravity-rate-limit の利用枠の取得、pre-merge-antigravity-review のレビューなど) は、この規律の対象外とする。runner は wrapper を 1 回だけ実行し、失敗しても再実行しない。`Status: execution-failed` を受け取った後に同じ相談を再実行するかは、`Failure class` が示す原因を解消できたかで判断する。
