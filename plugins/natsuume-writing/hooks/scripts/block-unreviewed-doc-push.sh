@@ -109,12 +109,14 @@ case "$COMMAND" in
   *\\$'\n'*) COMMAND=$(normalize_line_continuations_to_space "$COMMAND") ;;
 esac
 
+# 理由は jq の引数ではなく stdin で渡す。文書が多いと理由が 1 つの引数の長さの上限を超え、jq を
+# 起動できずに deny を返せなくなるため。
 deny() {
-  jq -n --arg reason "$1" '{
+  printf '%s' "$1" | jq -Rs '{
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
-      permissionDecisionReason: $reason
+      permissionDecisionReason: .
     }
   }'
 }

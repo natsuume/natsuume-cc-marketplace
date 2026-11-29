@@ -33,6 +33,9 @@
 #   - 開始位置 i では、S[i..e) のうち末尾がテキスト系文書の拡張子 (`.md` / `.markdown` / `.rst` /
 #     `.adoc`。大文字小文字を区別しない) で終わり、長さが REVIEW_PATH_MAX_LENGTH (1024) byte
 #     以下のものを、長い順に試す。LF か TAB を含む候補は試さない
+#   - 拡張子の直後 S[e] が `.` 以外の path 文字なら、その e では終わらない (README.md.bak・
+#     README.mdx 等の一部を取り出さない)。S[e] が `.` なら、S[e+1] が path 文字でないときだけ
+#     終わる (文末の `.` は区切り)
 #   - 候補の解決: `/` で始まれば絶対 path、`~/` で始まれば先頭の `~/` を `$HOME/` に置き換え、
 #     それ以外は `<cwd>/<候補>`。解決した path が `-f` なら一致
 #   - 一致したら解決した path を出し、i = e から走査を続ける。一致しなければ i + 1 に進む
@@ -74,8 +77,8 @@
 #   - A: is_text_document_path を満たせば求める
 #   - M と T (symlink と通常ファイルの切り替え): is_text_document_path を満たし、かつ
 #     is_version_only_change が 0 でなければ求める
-#   - A・M・T のうち、HEAD の tree で symlink (mode 120000) のものは求めない (blob の中身が
-#     参照先の path で本文ではなく、壊れた symlink では記録も付けられないため)
+#   - A・M・T のうち、HEAD の tree で通常ファイル (mode 100644 / 100755) でないもの (symlink・
+#     submodule 等) は求めない (中身が本文ではなく、記録も付けられないため)
 #   - D: diff-filter で除くため対象外
 #   - 内容も変えた rename は `-M100%` により D と A に分かれ、新しい path の A として扱う
 #   - 一時ファイルを作れない場合と、diff の出力に想定外の status があるか途中で切れている
@@ -83,7 +86,8 @@
 #
 # is_version_only_change <target_cwd> <merge_base> <path>
 #   `git -C <target_cwd> cat-file blob <merge_base>:<path>` と `HEAD:<path>` のそれぞれを
-#   `sed -E 's/[0-9]+\.[0-9]+\.[0-9]+/X.Y.Z/g'` に通した結果が一致すれば 0 (版数だけの変更)、
+#   `sed -E 's/[0-9]+\.[0-9]+\.[0-9]+/@@natsuume-writing-version@@/g'` に通した結果が一致すれば
+#   0 (版数だけの変更)、
 #   一致しなければ 1。cat-file・sed・一時ファイルの作成が失敗したら 1 (記録を求める側に倒す)。
 #   sed は LC_ALL=C で動かす (`[0-9]` を ASCII の数字に限り、UTF-8 として不正なバイト列でも
 #   失敗させない)。内容は一時ファイルに受けて比べる (`$(...)` は末尾の改行を落とすため)。
@@ -176,6 +180,16 @@ extract_review_paths() (
         *.[mM][dD] | *.[mM][aA][rR][kK][dD][oO][wW][nN] | *.[rR][sS][tT] | *.[aA][dD][oO][cC]) ;;
         *) continue ;;
       esac
+      # 拡張子の直後が path 文字なら (README.md.bak・README.mdx 等の一部)、その位置では終わらない。
+      # `.` だけは、その次が path 文字でないとき (文末の `.` 等) に区切りとみなす。
+      case "${text:end:1}" in
+        [ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_/~-]) continue ;;
+        .)
+          case "${text:end+1:1}" in
+            [ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/~-]) continue ;;
+          esac
+          ;;
+      esac
       case "$candidate" in
         /*) resolved="$candidate" ;;
         \~/*) resolved="$HOME/${candidate:2}" ;;
@@ -259,13 +273,17 @@ record_review_path() {
   return 0
 }
 
-# _review_records_is_symlink_in_head <target_cwd> <repo 相対 path>
-# HEAD の tree で path が symlink (mode 120000) なら 0。ls-tree が失敗したら 1 (記録を求める側に
-# 倒す)。
-_review_records_is_symlink_in_head() {
+# _review_records_is_non_regular_in_head <target_cwd> <repo 相対 path>
+# HEAD の tree で path が通常ファイル (mode 100644 / 100755) 以外 (symlink の 120000・submodule の
+# 160000 等) なら 0。ls-tree が失敗した場合と path が HEAD に無い場合は 1 (記録を求める側に倒す)。
+_review_records_is_non_regular_in_head() {
   local entry
   entry=$(git -C "$1" --literal-pathspecs ls-tree --full-tree HEAD -- "$2" 2>/dev/null) || return 1
-  [ "${entry%% *}" = "120000" ]
+  [ -n "$entry" ] || return 1
+  case "${entry%% *}" in
+    100644 | 100755) return 1 ;;
+  esac
+  return 0
 }
 
 # doc_paths_requiring_review <target_cwd> <merge_base> (契約はファイルヘッダ)
@@ -297,7 +315,7 @@ doc_paths_requiring_review() {
         fi
         is_text_document_path "$source_path" && continue
         is_text_document_path "$path" || continue
-        _review_records_is_symlink_in_head "$target_cwd" "$path" && continue
+        _review_records_is_non_regular_in_head "$target_cwd" "$path" && continue
         printf '%s\0' "$path"
         ;;
       A | M | T)
@@ -306,7 +324,7 @@ doc_paths_requiring_review() {
           break
         fi
         is_text_document_path "$path" || continue
-        _review_records_is_symlink_in_head "$target_cwd" "$path" && continue
+        _review_records_is_non_regular_in_head "$target_cwd" "$path" && continue
         if [ "$change" != "A" ] && is_version_only_change "$target_cwd" "$merge_base" "$path"; then
           continue
         fi
@@ -345,11 +363,12 @@ is_version_only_change() {
 }
 
 # _review_records_normalized_blob <target_cwd> <object> <output_file>
-# blob の内容の版数 (X.Y.Z の形の数字) を `X.Y.Z` に置き換えて output_file に書く。
+# blob の内容の版数 (X.Y.Z の形の数字) を、本文に現れない文字列に置き換えて output_file に書く
+# (`X.Y.Z` のような文字そのものを版数に書き換えた変更を、版数だけの変更とみなさないため)。
 # git と sed のどちらかが失敗したら非 0。
 _review_records_normalized_blob() {
   git -C "$1" cat-file blob "$2" 2>/dev/null |
-    LC_ALL=C sed -E 's/[0-9]+\.[0-9]+\.[0-9]+/X.Y.Z/g' >"$3" 2>/dev/null
+    LC_ALL=C sed -E 's/[0-9]+\.[0-9]+\.[0-9]+/@@natsuume-writing-version@@/g' >"$3" 2>/dev/null
   local -a statuses=("${PIPESTATUS[@]}")
   [ "${statuses[0]}" -eq 0 ] && [ "${statuses[1]}" -eq 0 ]
 }

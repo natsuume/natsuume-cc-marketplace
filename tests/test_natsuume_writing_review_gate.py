@@ -477,6 +477,8 @@ class ExtractReviewPathsTest(WorkspaceTestCase):
         ("README.md, docs/a.md", ("README.md", "docs/a.md")),
         ("my doc.md", ("my doc.md",)),
         ("README.md。", ("README.md",)),
+        ("README.md.", ("README.md",)),
+        ("README.md.bak README.mdx README.md~ README.md-old", ()),
         ("README.mdを", ("README.md",)),
         ("nodir/README.md", ()),
         ("docs/missing.md", ()),
@@ -1014,6 +1016,23 @@ class DocPathsRequiringReviewTest(WorkspaceTestCase):
         )
         self.assertEqual(self.entries(result), ["docs/moved/moved.md", "notes.md"])
 
+    def test_submodule_entries_named_like_documents_are_not_required(self) -> None:
+        repository = self.create_repository(name="gitlink", branch=None)
+        merge_base = repository.git("rev-parse", DEFAULT_BRANCH).strip()
+        repository.git("switch", "-q", "-c", FEATURE_BRANCH)
+        repository.git(
+            "update-index", "--add", "--cacheinfo", f"160000,{merge_base},vendor/sub.md"
+        )
+        repository.git("commit", "-q", "-m", "add a submodule entry")
+        self.assertEqual(
+            repository.git("ls-tree", "HEAD", "--", "vendor/sub.md").split()[0],
+            "160000",
+        )
+        result = self.call_lib(
+            "doc_paths_requiring_review", str(repository.path), merge_base
+        )
+        self.assertEqual(self.entries(result), [])
+
     def test_documents_that_are_symlinks_in_head_are_not_required(self) -> None:
         repository = self.create_repository(name="symlinks", branch=None)
         merge_base = repository.git("rev-parse", DEFAULT_BRANCH).strip()
@@ -1054,6 +1073,7 @@ class VersionOnlyChangeTest(WorkspaceTestCase):
                 "docs/v2.md": "a 1.2.3 b 4.5.6\n",
                 "docs/v3.md": "v1.0.0 本文\n",
                 "docs/v4.md": "v1.2\n",
+                "docs/v5.md": "version X.Y.Z\n",
                 "docs/gone.md": "v1.0.0\n",
             }
         )
@@ -1063,6 +1083,7 @@ class VersionOnlyChangeTest(WorkspaceTestCase):
         repository.write("docs/v2.md", "a 1.2.4 b 10.0.0\n")
         repository.write("docs/v3.md", "v1.0.1 本文を変えた\n")
         repository.write("docs/v4.md", "v1.3\n")
+        repository.write("docs/v5.md", "version 1.2.3\n")
         repository.write("docs/added.md", "v1.0.0\n")
         repository.remove("docs/gone.md")
         repository.write("README.md", README_VERSION_ONLY)
@@ -1082,6 +1103,7 @@ class VersionOnlyChangeTest(WorkspaceTestCase):
         cases = {
             "版数と本文の変更": "docs/v3.md",
             "X.Y.Z の形でない版数": "docs/v4.md",
+            "X.Y.Z という文字を版数に書き換えた変更": "docs/v5.md",
             "merge-base に無い文書": "docs/added.md",
             "HEAD に無い文書": "docs/gone.md",
         }
@@ -1354,6 +1376,16 @@ class PushGateDocumentSelectionTest(WorkspaceTestCase):
         self.assertIn(DENY_HEADLINE, reason)
         self.assertIn(repository.absolute(NEW_DOCUMENT), reason)
         self.assertIn(REVIEW_COMMAND, reason)
+
+    def test_many_unreviewed_documents_are_still_denied(self) -> None:
+        repository = self.create_cloned_repository()
+        long_dir = "docs/" + "d" * 200
+        for index in range(800):
+            repository.write(f"{long_dir}/document-{index:04d}.md", f"文書 {index}\n")
+        repository.commit_all("add many documents")
+        reason = self.deny_reason(self.run_gate(PLAIN_PUSH, repository.path))
+        self.assertIn(DENY_HEADLINE, reason)
+        self.assertGreater(len(reason.encode("utf-8")), 131072)
 
     def test_deny_reason_names_the_context_and_the_review_command(self) -> None:
         repository = self.create_cloned_repository()
