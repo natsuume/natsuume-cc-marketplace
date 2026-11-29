@@ -69,12 +69,12 @@
 #    `git rev-parse --verify -q` で解決でき、かつ
 #    `git merge-base --is-ancestor <baseRefOid> refs/remotes/origin/<baseRefName>` が成功すれば
 #    (PR の base commit が ref に含まれれば) 続ける。そうでなければ
-#    `git -c fetch.writeCommitGraph=false fetch --no-tags --no-write-fetch-head --no-prune
-#    --recurse-submodules=no --no-auto-maintenance origin
-#    +refs/heads/<baseRefName>:refs/remotes/origin/<baseRefName>` を 1 度だけ実行して判定し直す。
-#    option は、tag の自動追従・FETCH_HEAD の書き込み・prune・submodule への再帰・fetch の後の
-#    自動メンテナンス・commit-graph の書き込みを止め、書き込むのを取得した object と base の
-#    remote-tracking ref だけにするために付ける。fetch が失敗した場合と、fetch の後も満たさない
+#    `git -c fetch.writeCommitGraph=false -c remote.origin.followRemoteHEAD=never fetch
+#    --no-tags --no-write-fetch-head --no-prune --recurse-submodules=no --no-auto-maintenance
+#    origin +refs/heads/<baseRefName>:refs/remotes/origin/<baseRefName>` を 1 度だけ実行して
+#    判定し直す。option は、tag の自動追従・FETCH_HEAD の書き込み・prune・submodule への再帰・
+#    fetch の後の自動メンテナンス・commit-graph の書き込み・remote の HEAD の追従を止め、
+#    書き込むのを取得した object と base の remote-tracking ref だけにするために付ける。fetch が失敗した場合と、fetch の後も満たさない
 #    場合は exit 7。
 #    fetch は `GIT_TERMINAL_PROMPT=0` と空の標準入力で実行し、認証の入力を待たない。fetch の
 #    出力は stderr へ流さず、失敗したときだけ最初の空でない行を要約として出す
@@ -697,13 +697,15 @@ fi
 # PR の base commit がローカルの remote-tracking ref に含まれなければ、1 度だけ fetch して
 # 判定し直す。refspec を明示するのは、single-branch の clone などでも完全な名前の ref を
 # 更新するため。tag の自動追従・FETCH_HEAD の書き込み・prune・submodule への再帰・fetch の
-# 後の自動メンテナンス・commit-graph の書き込みを止め、利用者の git 設定によらず、書き込むのを
-# 取得した object と base の remote-tracking ref だけにする。
+# 後の自動メンテナンス・commit-graph の書き込み・remote の HEAD の追従 (git 2.48 以降で
+# refs/remotes/origin/HEAD を作る) を止め、利用者の git 設定によらず、書き込むのを取得した
+# object と base の remote-tracking ref だけにする。
 if ! base_commit_is_in_remote_tracking_ref; then
   fetch_status=0
   fetch_output=$(
     export GIT_TERMINAL_PROMPT=0
-    run_git -c fetch.writeCommitGraph=false -C "$repository_root" fetch --no-tags \
+    run_git -c fetch.writeCommitGraph=false -c remote.origin.followRemoteHEAD=never \
+      -C "$repository_root" fetch --no-tags \
       --no-write-fetch-head --no-prune --recurse-submodules=no --no-auto-maintenance \
       origin "+refs/heads/${base_name}:${base_ref}" 2>&1 < /dev/null
   ) || fetch_status=$?

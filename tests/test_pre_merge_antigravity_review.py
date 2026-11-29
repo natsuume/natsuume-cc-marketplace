@@ -1266,6 +1266,7 @@ class WrapperBaseFetchTest(WrapperHarness):
             " -c core.splitIndex=false ",
             " -c core.hooksPath=/dev/null ",
             " -c fetch.writeCommitGraph=false ",
+            " -c remote.origin.followRemoteHEAD=never ",
             " --no-tags ",
             " --no-write-fetch-head ",
             " --no-prune ",
@@ -1276,8 +1277,9 @@ class WrapperBaseFetchTest(WrapperHarness):
                 self.assertIn(option, f"{call} ")
 
     def test_fetch_writes_only_the_remote_tracking_ref(self) -> None:
-        # 取得した履歴を指す tag を origin に置いても、ローカルに tag を作らず、FETCH_HEAD も
-        # 書かない。
+        # fetch の前後で ref の全体を比べ、変わるのが base の remote-tracking ref だけである
+        # ことを確かめる。取得した履歴を指す tag を origin に置いても tag を作らず、
+        # refs/remotes/origin/HEAD も FETCH_HEAD も作らない。
         self.add_local_origin()
         self.git("switch", "--quiet", "master")
         (self.repo / "master-only.txt").write_text("master only\n", encoding="utf-8")
@@ -1288,18 +1290,30 @@ class WrapperBaseFetchTest(WrapperHarness):
         self.git("push", "--quiet", "origin", "master", "refs/tags/fetched-tag")
         self.git("tag", "-d", "fetched-tag")
         self.git("update-ref", "refs/remotes/origin/master", self.base_commit)
+        self.git("update-ref", "-d", "refs/remotes/origin/HEAD")
         self.git("switch", "--quiet", "feature")
         git_dir = Path(self.git("rev-parse", "--absolute-git-dir").strip())
         (git_dir / "FETCH_HEAD").unlink(missing_ok=True)
+        before = self.all_refs()
         result = self.run_with_git_log(
             gh_stdout=self.pull_request_payload(baseRefOid=advanced)
         )
         self.assert_succeeded(result, "Status: pass")
-        self.assertEqual(
-            advanced, self.git("rev-parse", "refs/remotes/origin/master").strip()
-        )
-        self.assertEqual("", self.git("tag", "--list").strip())
+        expected = dict(before)
+        expected["refs/remotes/origin/master"] = advanced
+        self.assertEqual(expected, self.all_refs())
         self.assertFalse((git_dir / "FETCH_HEAD").exists())
+
+    def all_refs(self) -> dict[str, str]:
+        """repo の ref の全体 (symref を含む) を、名前から指す先への対応で返す。"""
+        output = self.git(
+            "for-each-ref", "--format=%(refname) %(symref) %(objectname)"
+        )
+        refs: dict[str, str] = {}
+        for line in output.splitlines():
+            name, symref, objectname = line.split(" ")
+            refs[name] = symref or objectname
+        return refs
 
     def test_base_commit_still_missing_after_the_fetch(self) -> None:
         self.add_local_origin()
@@ -1787,9 +1801,9 @@ class WrapperScriptStaticTest(unittest.TestCase):
             "git check-ref-format --branch",
             "git rev-parse --verify HEAD",
             "git merge-base --is-ancestor <baseRefOid> refs/remotes/origin/<baseRefName>",
-            "git -c fetch.writeCommitGraph=false fetch --no-tags --no-write-fetch-head --no-prune",
-            "--recurse-submodules=no --no-auto-maintenance origin",
-            "+refs/heads/<baseRefName>:refs/remotes/origin/<baseRefName>",
+            "git -c fetch.writeCommitGraph=false -c remote.origin.followRemoteHEAD=never fetch",
+            "--no-tags --no-write-fetch-head --no-prune --recurse-submodules=no --no-auto-maintenance",
+            "origin +refs/heads/<baseRefName>:refs/remotes/origin/<baseRefName>",
             "git status --porcelain --untracked-files=all",
             "refs/remotes/origin/<baseRefName>",
             "git rev-parse --verify -q",
