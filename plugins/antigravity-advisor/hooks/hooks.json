@@ -1,0 +1,27 @@
+{
+  "description": "antigravity-advisor の規律の配送経路: SessionStart で main session に、SubagentStart で全 subagent に、Antigravity への相談規律を additionalContext として注入する。",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/inject-antigravity-rules.sh",
+            "args": []
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/inject-antigravity-rules-subagent.sh",
+            "args": []
+          }
+        ]
+      }
+    ]
+  }
+}

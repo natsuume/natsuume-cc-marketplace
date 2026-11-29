@@ -1,4 +1,8 @@
-"""antigravity-advisor plugin の wrapper と plugin 構造の契約を検査する。
+"""antigravity-advisor plugin の wrapper・規律の注入 hook・plugin 構造の契約を検査する。
+
+規律の注入 hook (`hooks/scripts/inject-antigravity-rules*.sh`) は、実 script を /bin/sh で
+起動して stdout の JSON を検査する。jq が無い環境と prompt が無い環境は、PATH を
+組み立てた一時ディレクトリと、script だけをコピーした一時ディレクトリで再現する。
 
 wrapper (`scripts/run-antigravity-advisor.sh`) の検査は fake `agy` を使う。fake `agy` は
 受け取った引数・cwd・cwd の中のファイル・cwd が git の work tree の中かを記録し、
@@ -33,10 +37,17 @@ PLUGIN_README = PLUGIN_DIR / "README.md"
 WRAPPER = PLUGIN_DIR / "scripts" / "run-antigravity-advisor.sh"
 RUNNER_AGENT = PLUGIN_DIR / "agents" / "antigravity-advisor-runner.md"
 CONSULT_SKILL = PLUGIN_DIR / "skills" / "consult" / "SKILL.md"
+HOOKS_JSON = PLUGIN_DIR / "hooks" / "hooks.json"
+SESSION_INJECTOR = PLUGIN_DIR / "hooks" / "scripts" / "inject-antigravity-rules.sh"
+SUBAGENT_INJECTOR = (
+    PLUGIN_DIR / "hooks" / "scripts" / "inject-antigravity-rules-subagent.sh"
+)
+SESSION_RULES = PLUGIN_DIR / "hooks" / "prompts" / "antigravity-rules.md"
+SUBAGENT_RULES = PLUGIN_DIR / "hooks" / "prompts" / "antigravity-rules-subagent.md"
 MARKETPLACE_JSON = ROOT / ".claude-plugin" / "marketplace.json"
 REPO_README = ROOT / "README.md"
 
-EXPECTED_VERSION = "0.1.0"
+EXPECTED_VERSION = "0.2.0"
 EXPECTED_DESCRIPTION = "Antigravity (agy) へ read-only で相談する"
 EXPECTED_KEYWORDS = {
     "antigravity",
@@ -1355,8 +1366,22 @@ class PluginMetadataContractTest(unittest.TestCase):
         self.assertNotIn("mktemp", readme)
         self.assertNotIn("for-each-ref", readme, "HEAD の branch 以外の ref は比べない")
 
-    def test_plugin_has_no_hooks_or_commands(self) -> None:
-        self.assertFalse((PLUGIN_DIR / "hooks").exists(), "hook は持たない")
+    def test_plugin_readme_documents_the_rule_injection(self) -> None:
+        readme = read_text(PLUGIN_README)
+        for literal in (
+            "SessionStart",
+            "SubagentStart",
+            "hooks/hooks.json",
+            "hooks/scripts/inject-antigravity-rules.sh",
+            "hooks/scripts/inject-antigravity-rules-subagent.sh",
+            "hooks/prompts/antigravity-rules.md",
+            "hooks/prompts/antigravity-rules-subagent.md",
+        ):
+            with self.subTest(literal=literal):
+                self.assertIn(literal, readme)
+        self.assertNotIn("hook は持ちません", readme)
+
+    def test_plugin_has_no_commands(self) -> None:
         self.assertFalse((PLUGIN_DIR / "commands").exists())
 
     def test_plugin_documents_have_no_issue_or_pr_references(self) -> None:
@@ -1450,6 +1475,14 @@ class ConsultSkillContractTest(unittest.TestCase):
         self.assertEqual("consult", self.fields.get("name"))
         self.assertTrue(self.fields.get("description"))
 
+    def test_description_lists_the_four_junctures_of_the_injected_rules(self) -> None:
+        description = self.fields.get("description", "")
+        for juncture in ("実質的な作業前", "完了宣言前", "行き詰まり", "方針転換"):
+            with self.subTest(juncture=juncture):
+                self.assertIn(juncture, description)
+        # 依頼されたときだけ使う skill と読まれないよう、明示の依頼は「でも」で添える。
+        self.assertTrue(description.endswith("依頼でも使う"), description)
+
     def test_runner_launch_declares_the_sonnet_model(self) -> None:
         pattern = (
             rf'subagent_type: "{re.escape(RUNNER_SUBAGENT_TYPE)}".{{0,60}}'
@@ -1541,6 +1574,256 @@ class WrapperScriptStaticTest(unittest.TestCase):
                     self.header,
                     rf"(?m)^#\s*\|\s*{exit_code}\s*\|\s*{re.escape(failure_class)}\s*\|",
                 )
+
+
+# 注入本文の上限。main session 向けは persisted-output 化されない inline 閾値の運用値
+# (UTF-16 code unit 基準)。subagent 向けは全 subagent の起動が払うため小さく保つ。
+SESSION_RULES_LIMIT = 8000
+SUBAGENT_RULES_LIMIT = 2000
+# main session 向け規律の rule ID (出現順)。
+SESSION_RULE_IDS = (
+    "antigravity-timing",
+    "antigravity-weight",
+    "antigravity-boundary",
+    "antigravity-runner",
+)
+# 相談を検討する岐路 (cross-model-advisor の advisor-timing と同じ 4 つ)。
+CONSULT_JUNCTURES = (
+    "**実質的な作業の前**",
+    "**完了を宣言する前**",
+    "**行き詰まったとき**",
+    "**方針転換を検討するとき**",
+)
+
+
+def utf16_length(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def rule_section(text: str, rule_id: str) -> str:
+    """`<!-- rule:<rule_id> -->` から次の rule marker (無ければ末尾) までを返す。"""
+    start = text.index(f"<!-- rule:{rule_id} -->")
+    following = text.find("<!-- rule:", start + 1)
+    return text[start:] if following == -1 else text[start:following]
+
+
+class RuleInjectionHookTest(unittest.TestCase):
+    """hooks.json と 2 つの注入 script の I/O 契約。"""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name)
+
+    def run_injector(
+        self, script: Path, *, path_value: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        env = {"PATH": path_value if path_value is not None else os.environ["PATH"]}
+        return subprocess.run(
+            ["/bin/sh", str(script)],
+            input="{}",
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+            timeout=30,
+        )
+
+    def path_without_jq(self) -> str:
+        """script が使う jq 以外のコマンドだけを置いた PATH。"""
+        tool_bin = self.base / "bin-without-jq"
+        tool_bin.mkdir()
+        for command in ("cat", "dirname"):
+            located = shutil.which(command)
+            self.assertIsNotNone(located, command)
+            (tool_bin / command).symlink_to(located)
+        return str(tool_bin)
+
+    def copy_injector(self, script: Path, *, prompt: str | None) -> Path:
+        """script を一時ディレクトリの hooks/scripts/ にコピーし、prompt を置くか省く。"""
+        scripts_dir = self.base / "hooks" / "scripts"
+        scripts_dir.mkdir(parents=True)
+        copied = scripts_dir / script.name
+        shutil.copy2(script, copied)
+        if prompt is not None:
+            prompts_dir = self.base / "hooks" / "prompts"
+            prompts_dir.mkdir()
+            prompt_name = (
+                SUBAGENT_RULES.name if script == SUBAGENT_INJECTOR else SESSION_RULES.name
+            )
+            (prompts_dir / prompt_name).write_text(prompt, encoding="utf-8")
+        return copied
+
+    def test_hooks_manifest_registers_both_injectors_without_matchers(self) -> None:
+        hooks = load_json(HOOKS_JSON)["hooks"]
+        self.assertEqual({"SessionStart", "SubagentStart"}, set(hooks))
+        for event, script in (
+            ("SessionStart", SESSION_INJECTOR),
+            ("SubagentStart", SUBAGENT_INJECTOR),
+        ):
+            with self.subTest(event=event):
+                self.assertEqual(1, len(hooks[event]))
+                group = hooks[event][0]
+                self.assertNotIn("matcher", group, "全 source・全 agent_type に注入する")
+                self.assertEqual(
+                    [
+                        {
+                            "type": "command",
+                            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/"
+                            + script.name,
+                            "args": [],
+                        }
+                    ],
+                    group["hooks"],
+                )
+
+    def test_injectors_output_the_whole_prompt_as_additional_context(self) -> None:
+        for script, event, prompt in (
+            (SESSION_INJECTOR, "SessionStart", SESSION_RULES),
+            (SUBAGENT_INJECTOR, "SubagentStart", SUBAGENT_RULES),
+        ):
+            with self.subTest(event=event):
+                result = self.run_injector(script)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual("", result.stderr)
+                output = json.loads(result.stdout)
+                self.assertEqual(
+                    {
+                        "hookSpecificOutput": {
+                            "hookEventName": event,
+                            "additionalContext": read_text(prompt).rstrip("\n"),
+                        }
+                    },
+                    output,
+                )
+
+    def test_injectors_stay_silent_without_jq(self) -> None:
+        path_value = self.path_without_jq()
+        for script in (SESSION_INJECTOR, SUBAGENT_INJECTOR):
+            with self.subTest(script=script.name):
+                result = self.run_injector(script, path_value=path_value)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual("", result.stdout)
+
+    def test_session_injector_stays_silent_without_the_prompt(self) -> None:
+        copied = self.copy_injector(SESSION_INJECTOR, prompt=None)
+        result = self.run_injector(copied)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("", result.stdout)
+
+    def test_subagent_injector_stays_silent_with_an_empty_prompt(self) -> None:
+        copied = self.copy_injector(SUBAGENT_INJECTOR, prompt="")
+        result = self.run_injector(copied)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("", result.stdout)
+
+    def test_injectors_are_executable_posix_sh(self) -> None:
+        for script in (SESSION_INJECTOR, SUBAGENT_INJECTOR):
+            with self.subTest(script=script.name):
+                self.assertTrue(read_text(script).startswith("#!/bin/sh\n"))
+                self.assertTrue(os.access(script, os.X_OK))
+                syntax = subprocess.run(
+                    ["/bin/sh", "-n", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(0, syntax.returncode, syntax.stderr)
+
+
+class SessionRulesContractTest(unittest.TestCase):
+    """main session に注入する規律 (hooks/prompts/antigravity-rules.md) の内容。"""
+
+    def setUp(self) -> None:
+        self.text = read_text(SESSION_RULES)
+
+    def test_fits_the_inline_budget(self) -> None:
+        self.assertLessEqual(utf16_length(self.text), SESSION_RULES_LIMIT)
+
+    def test_rules_appear_in_order_with_reason_instruction_and_boundary(self) -> None:
+        positions = [
+            self.text.index(f"<!-- rule:{rule_id} -->") for rule_id in SESSION_RULE_IDS
+        ]
+        self.assertEqual(sorted(positions), positions)
+        for rule_id in SESSION_RULE_IDS:
+            section = rule_section(self.text, rule_id)
+            for label in ("**なぜ**", "**指示**", "**境界**"):
+                with self.subTest(rule_id=rule_id, label=label):
+                    self.assertIn(label, section)
+
+    def test_timing_lists_the_four_junctures(self) -> None:
+        section = rule_section(self.text, "antigravity-timing")
+        self.assertIn("/antigravity-advisor:consult", section)
+        for juncture in CONSULT_JUNCTURES:
+            with self.subTest(juncture=juncture):
+                self.assertIn(juncture, section)
+
+    def test_weight_keeps_advice_flat_and_limits_reconcile_calls(self) -> None:
+        section = rule_section(self.text, "antigravity-weight")
+        for literal in ("フラット", "採否", "reconcile", "1 回", "self-contained"):
+            with self.subTest(literal=literal):
+                self.assertIn(literal, section)
+
+    def test_boundary_keeps_decisions_with_the_user(self) -> None:
+        section = rule_section(self.text, "antigravity-boundary")
+        for literal in (
+            "AskUserQuestion",
+            "コード差分の finding",
+            "使用許可を明示",
+            "秘密情報",
+            "Status: execution-failed",
+            "作業報告",
+        ):
+            with self.subTest(literal=literal):
+                self.assertIn(literal, section)
+
+    def test_runner_rule_names_the_runner_and_its_model(self) -> None:
+        section = rule_section(self.text, "antigravity-runner")
+        self.assertRegex(
+            section,
+            rf"`{re.escape(RUNNER_SUBAGENT_TYPE)}`.{{0,80}}`model: \"sonnet\"`",
+        )
+        for literal in (
+            "起動 mode",
+            "SubagentHandback",
+            "SubagentStop",
+            "完了扱いにしない",
+            "AskUserQuestion",
+            "Bash で直接実行しない",
+        ):
+            with self.subTest(literal=literal):
+                self.assertIn(literal, section)
+
+
+class SubagentRulesContractTest(unittest.TestCase):
+    """全 subagent に注入する規律 (hooks/prompts/antigravity-rules-subagent.md) の内容。"""
+
+    def setUp(self) -> None:
+        self.text = read_text(SUBAGENT_RULES)
+
+    def test_fits_the_subagent_budget(self) -> None:
+        self.assertLessEqual(utf16_length(self.text), SUBAGENT_RULES_LIMIT)
+
+    def test_consulting_requires_explicit_permission(self) -> None:
+        self.assertIn("明示的に許可", self.text)
+        self.assertIn("許可がなければ相談せず", self.text)
+
+    def test_ordinary_subagents_return_the_request_to_the_parent(self) -> None:
+        for literal in (
+            "/antigravity-advisor:consult",
+            "親へ返",
+            "run-antigravity-advisor.sh",
+            "直接起動しない",
+        ):
+            with self.subTest(literal=literal):
+                self.assertIn(literal, self.text)
+
+    def test_the_runner_follows_its_own_agent_body(self) -> None:
+        self.assertIn(f"`{RUNNER_SUBAGENT_TYPE}`", self.text)
+
+    def test_failure_does_not_stop_the_work(self) -> None:
+        self.assertIn("フラット", self.text)
+        self.assertIn("最終報告", self.text)
 
 
 if __name__ == "__main__":

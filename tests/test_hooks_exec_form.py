@@ -80,6 +80,10 @@ AGENT_DISCIPLINE_COMMAND_HOOKS = (
 # 起動形だけを exec form に揃えるため、event と実行される script の対応は固定する。
 EXPECTED_COMMAND_HOOKS: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
     "agent-discipline": AGENT_DISCIPLINE_COMMAND_HOOKS,
+    "antigravity-advisor": (
+        ("SessionStart", script_path("inject-antigravity-rules.sh"), ()),
+        ("SubagentStart", script_path("inject-antigravity-rules-subagent.sh"), ()),
+    ),
     "auto-lint-check": (
         ("PreToolUse", script_path("block-ignore-lint-comment.sh"), ()),
         ("PreToolUse", script_path("block-commit-lint.sh"), ()),
@@ -186,6 +190,10 @@ EXPECTED_AGENT_HOOKS: dict[str, tuple[tuple[str, str], ...]] = {
 # pre-merge-cross-review: tests/test_pre_merge_fable_review_removed.py) が検査する。
 EXPECTED_DESCRIPTION_DIGESTS: dict[str, tuple[int, str] | None] = {
     "agent-discipline": None,
+    "antigravity-advisor": (
+        134,
+        "2a912ed92c6ecd08bcdf29314809e68446e8cd8f46541897d398df888b75eb83",
+    ),
     "auto-lint-check": (
         122,
         "d5f67fa6168994de85a34b28699d61a42a03c318c77668f839c9ac58d2fd37cb",
@@ -257,7 +265,7 @@ EXPECTED_PLUGIN_VERSIONS: dict[str, str] = {
     "ui-discipline": "0.6.0",
     "natsuume-writing": "0.14.0",
     "cross-model-advisor": "6.0.1",
-    "antigravity-advisor": "0.1.0",
+    "antigravity-advisor": "0.2.0",
     "pre-merge-antigravity-review": "0.1.0",
     "rate-limit": "0.5.5",
     "antigravity-rate-limit": "0.1.2",
