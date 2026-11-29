@@ -94,11 +94,11 @@ Recovery direction: <概念的な次の一手>
 1. HEAD が branch を指していることを確かめる
 2. wrapper の cwd で `gh pr view --json number,baseRefName,headRefOid,baseRefOid` を実行し、current branch の PR の番号・base branch 名・head の commit・base の commit を得る。番号は数字だけでできていること、base branch 名は `-` で始まらず `git check-ref-format --branch` を満たすこと、2 つの commit は 40 桁の小文字の 16 進数であることを確かめる
 3. ローカルの HEAD の commit (`git rev-parse --verify HEAD`) が PR の head の commit と一致することを確かめる
-4. PR の base commit がローカルの `refs/remotes/origin/<base>` に含まれること (`git merge-base --is-ancestor` で ancestor であること) を確かめる。含まれない場合 (ref が無い場合を含む) は `git fetch origin +refs/heads/<base>:refs/remotes/origin/<base>` を 1 度だけ実行して判定し直す
+4. PR の base commit がローカルの `refs/remotes/origin/<base>` に含まれること (`git merge-base --is-ancestor` で ancestor であること) を確かめる。含まれない場合 (ref が無い場合を含む) は `git fetch --no-tags --no-write-fetch-head --no-prune --recurse-submodules=no origin +refs/heads/<base>:refs/remotes/origin/<base>` を 1 度だけ実行して判定し直す。option は、tag の自動追従・FETCH_HEAD の書き込み・prune・submodule への再帰を止め、書き込むのを base の remote-tracking ref だけにするために付ける
 5. `git status --porcelain --untracked-files=all` の出力が空であること (未コミットの変更と未追跡のファイルが無いこと) を確かめる。利用者の `status.showUntrackedFiles` の設定によらず、未追跡のファイルを数える
 6. `git merge-base HEAD refs/remotes/origin/<base>` で merge-base を求め、merge-base から HEAD までの差分が空でないことを確かめる
 
-差分は `git diff --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ <merge-base> HEAD` で作るため、利用者の external diff・textconv・色・path の接頭辞の設定は差分のファイルに反映されません。テキスト系文書だけの差分も review し、差分の大きさの上限は設けません。
+差分は `git diff --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ <merge-base> HEAD --` で作るため、利用者の external diff・textconv・色・path の接頭辞の設定は差分のファイルに反映されません。テキスト系文書だけの差分も review し、差分の大きさの上限は設けません。
 
 wrapper 専用の一時ディレクトリを `${TMPDIR:-/tmp}` の直下に 2 つ作ります。1 つは agy の cwd にするディレクトリで、差分のファイル `changes.diff` だけを置きます。もう 1 つは agy の stdout / stderr と working tree の記録を置く、agy に渡さないものです。作ったディレクトリが git の work tree の中にある場合は `/tmp` の直下に作り直し、それでも中なら exit 1 にします。一時ディレクトリはどちらも終了時に削除します。
 
@@ -118,7 +118,7 @@ prompt は英語の固定文で、差分のファイルの絶対パス、PR 番�
 - 差分のファイルを最後の行まで読む (長ければ範囲を分けて読む)
 - 変更の前後の文脈が必要なら、リポジトリのファイルを絶対パスで読む (一覧・検索のツールは使えない可能性がある)
 - この変更が持ち込む correctness のバグ、security の問題、テストの誤りを指摘する。スタイルの好みは指摘しない
-- 次の形式だけで答える (前置き・締めの文を書かない)。項目の値は日本語で書く
+- 次の形式だけで答える (前置き・締めの文を書かない)。Cause class・Violated invariant・Impact・Fix direction の値は日本語で書き、Status・Severity・Confidence・Verification・Disposition は示した英語の値の 1 つを訳さずに書く。Location はリポジトリの path と行 (範囲) で書く
 - 計画の承認待ちをせず、実装計画の artifact を作らない
 
 prompt に書く回答の形式は、指摘が無いときは `Status: pass` の 1 行、指摘があるときは次の形です。wrapper は回答の形式を検査せず、検査と正規化は runner が行います。
@@ -218,7 +218,7 @@ wrapper が実行する git コマンド (fetch を含む) にはすべて `GIT_
 ## 既知の制約
 
 - review の記録を残さず、merge gate ([pre-merge-cross-review](../pre-merge-cross-review/README.md)) とは連携しない。review の結果は runner の report として親セッションに返るだけで、merge gate はこの review の有無を見ない
-- wrapper が base の remote-tracking ref を fetch で更新することがある。PR の base commit がローカルの `refs/remotes/origin/<base>` に含まれないとき (ref が無いときを含む)、`git fetch origin +refs/heads/<base>:refs/remotes/origin/<base>` を 1 度だけ実行し、ref を remote の base branch に強制的に合わせる。fetch は `GIT_TERMINAL_PROMPT=0` と空の標準入力で実行するため、対話的な認証を求める remote では失敗し、exit 7 になる
+- wrapper が base の remote-tracking ref を fetch で更新することがある。PR の base commit がローカルの `refs/remotes/origin/<base>` に含まれないとき (ref が無いときを含む)、上の option を付けた `git fetch` を 1 度だけ実行し、ref を remote の base branch に強制的に合わせる。fetch は `GIT_TERMINAL_PROMPT=0` と空の標準入力で実行するため、対話的な認証を求める remote では失敗し、exit 7 になる
 - fetch するのは PR の base commit がローカルの ref に含まれないときだけで、含まれていれば ref を remote の最新に合わせない
 - base の remote は `origin` に固定している。PR の base repository を `origin` 以外の名前で登録している clone (fork の clone で base を `upstream` にしている場合など) では、PR の base commit を確かめられず exit 7 になることがある
 - agy が差分を最後まで読んだかを wrapper は確かめない

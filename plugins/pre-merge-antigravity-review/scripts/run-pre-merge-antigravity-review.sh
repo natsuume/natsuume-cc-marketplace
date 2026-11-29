@@ -69,20 +69,24 @@
 #    `git rev-parse --verify -q` で解決でき、かつ
 #    `git merge-base --is-ancestor <baseRefOid> refs/remotes/origin/<baseRefName>` が成功すれば
 #    (PR の base commit が ref に含まれれば) 続ける。そうでなければ
-#    `git fetch origin +refs/heads/<baseRefName>:refs/remotes/origin/<baseRefName>` を 1 度だけ
-#    実行して判定し直す。fetch が失敗した場合と、fetch の後も満たさない場合は exit 7。
+#    `git fetch --no-tags --no-write-fetch-head --no-prune --recurse-submodules=no origin
+#    +refs/heads/<baseRefName>:refs/remotes/origin/<baseRefName>` を 1 度だけ実行して判定し直す。
+#    option は、tag の自動追従・FETCH_HEAD の書き込み・prune・submodule への再帰を止め、
+#    書き込むのを base の remote-tracking ref だけにするために付ける。fetch が失敗した場合と、
+#    fetch の後も満たさない場合は exit 7。
 #    fetch は `GIT_TERMINAL_PROMPT=0` と空の標準入力で実行し、認証の入力を待たない。fetch の
-#    出力は stderr へ流さず、失敗したときだけ先頭の 1 行を要約として出す
+#    出力は stderr へ流さず、失敗したときだけ最初の空でない行を要約として出す
 # 10. `git status --porcelain --untracked-files=all` の出力が空でなければ exit 8 (利用者の
 #     `status.showUntrackedFiles` の設定によらず未追跡のファイルを数える)。git status が
 #     失敗したら exit 1
 # 11. `git merge-base HEAD refs/remotes/origin/<baseRefName>` で merge-base を求める。
 #     失敗したら exit 7
-# 12. `git diff --quiet <merge-base> HEAD` が 0 (差分なし) なら exit 9、1 (差分あり) なら
+# 12. `git diff --quiet <merge-base> HEAD --` が 0 (差分なし) なら exit 9、1 (差分あり) なら
 #     続ける。それ以外の終了コードは exit 1
 # 13. 2 つの一時ディレクトリを作る (1)
-# 14. `git -C <リポジトリのルート> diff --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ <merge-base> HEAD`
-#     の出力を、agy の cwd にするディレクトリの `changes.diff` に書く (1)
+# 14. `git -C <リポジトリのルート> diff --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ <merge-base> HEAD --`
+#     の出力を、agy の cwd にするディレクトリの `changes.diff` に書く (1)。12 と 14 で revision
+#     の後に `--` を置くのは、revision と同じ名前のファイルがあっても引数が曖昧にならないようにするため
 # 15. 実行前の状態として次の 4 つを記録する (1)
 #    - `<git-dir>/config`・`config.worktree`・`hooks/` 配下・`info/` 配下 (`info/refs` を
 #      除く) の各ファイルの path と、内容のハッシュ (`git hash-object --no-filters`) と
@@ -129,8 +133,10 @@
 #       ツールは使えない可能性がある)
 #     - この変更が持ち込む correctness のバグ、security の問題、テストの誤りを指摘する。
 #       スタイルの好みは指摘しない
-#     - 下の「agy に求める回答の形式」だけで答える (前置き・締めの文を書かない)。項目の値は
-#       日本語で書く
+#     - 下の「agy に求める回答の形式」だけで答える (前置き・締めの文を書かない)。Cause class・
+#       Violated invariant・Impact・Fix direction の値は日本語で書き、Status・Severity・
+#       Confidence・Verification・Disposition は示した英語の値の 1 つを訳さずに書く。Location
+#       はリポジトリの path と行 (範囲) で書く
 #     - 計画の承認待ちをせず、実装計画の artifact を作らない
 # 17. agy の終了コードに関わらず、終了後に 15 と同じ順で取り直して比較する (5)。
 #     `.git` の設定・hook・info が変わっていれば、後続の記録 (git add の実行を含む) を
@@ -177,10 +183,10 @@
 # | 1 | other | 下の表に無い wrapper 内部の失敗 |
 # | 2 | invalid-request | 引数がある、または ANTIGRAVITY_REVIEW_MODEL が不正 |
 # | 3 | tool-unavailable | agy・jq・gh のどれかが PATH に無い |
-# | 4 | agy-failed | agy が非 0 で終了した |
-# | 5 | workspace-modified | agy の実行前後で `.git` の設定・hook・info、HEAD の branch とその commit、status、working tree の内容のいずれかが変わった |
-# | 6 | incomplete-response | agy の stdout が JSON 1 つでない、`.status` が "SUCCESS" でない、`.denied_actions` が空でない、または `.response` が空 |
-# | 7 | pr-resolution | cwd が git の work tree の外、detached HEAD、gh で PR を解決できない、PR の番号・base branch 名・head と base の commit が不正、ローカルの HEAD が PR の head と違う、base branch の fetch の失敗、fetch の後も `refs/remotes/origin/<base>` を解決できないか PR の base commit を含まない、merge-base を求められない |
+# | 4 | agy-failed | agy が非 0 で終了した (agy の cwd にするディレクトリに移れなかった場合を含む) |
+# | 5 | workspace-modified | agy の実行前後で `.git` の設定・hook・info、HEAD の branch とその commit、status、working tree の内容のいずれかが変わった、または実行後の状態を記録できなかった |
+# | 6 | incomplete-response | agy の stdout が JSON 1 つでない、`.status` が "SUCCESS" でない、`.denied_actions` が空でない、または `.response` が文字列でないか空 |
+# | 7 | pr-resolution | cwd が git の work tree の外、detached HEAD、gh で PR を解決できない、PR の番号・base branch 名・head と base の commit が不正、ローカルの HEAD の commit を得られないか PR の head と違う、base branch の fetch の失敗、fetch の後も `refs/remotes/origin/<base>` を解決できないか PR の base commit を含まない、merge-base を求められない |
 # | 8 | dirty-worktree | working tree に未コミットの変更か未追跡のファイルがある |
 # | 9 | empty-diff | merge-base から HEAD までの差分が空 |
 #
@@ -196,7 +202,7 @@
 #   0 以外で終了するときは stdout に何も出さない
 # - stderr: 成功の経路では何も出さない。失敗のときだけ、`[run-pre-merge-antigravity-review]`
 #   を先頭に付けて理由を日本語で出す。gh・git fetch・agy の出力はそのまま流さない。git fetch
-#   と agy が失敗したときは、その出力の先頭の 1 行 (200 文字まで、制御文字を除く) だけを
+#   と agy が失敗したときは、その出力の最初の空でない行 (200 文字まで、制御文字を除く) だけを
 #   要約として出す。agy の場合は終了コードも出す
 #
 # ## 制約
@@ -687,12 +693,14 @@ fi
 # --- base ---
 # PR の base commit がローカルの remote-tracking ref に含まれなければ、1 度だけ fetch して
 # 判定し直す。refspec を明示するのは、single-branch の clone などでも完全な名前の ref を
-# 更新するため。
+# 更新するため。tag の自動追従・FETCH_HEAD の書き込み・prune・submodule への再帰を止め、
+# 利用者の git 設定によらず、書き込むのを base の remote-tracking ref だけにする。
 if ! base_commit_is_in_remote_tracking_ref; then
   fetch_status=0
   fetch_output=$(
     export GIT_TERMINAL_PROMPT=0
-    run_git -C "$repository_root" fetch origin "+refs/heads/${base_name}:${base_ref}" 2>&1 < /dev/null
+    run_git -C "$repository_root" fetch --no-tags --no-write-fetch-head --no-prune \
+      --recurse-submodules=no origin "+refs/heads/${base_name}:${base_ref}" 2>&1 < /dev/null
   ) || fetch_status=$?
   if [ "$fetch_status" -ne 0 ]; then
     fetch_error=$(printf '%s\n' "$fetch_output" | first_line_summary)
@@ -717,7 +725,7 @@ fi
 merge_base=$(run_git -C "$repository_root" merge-base HEAD "$base_ref" 2> /dev/null) ||
   fail 7 "HEAD と ${base_ref} の merge-base を求められません"
 diff_status=0
-run_git -C "$repository_root" diff --quiet "$merge_base" HEAD > /dev/null 2>&1 || diff_status=$?
+run_git -C "$repository_root" diff --quiet "$merge_base" HEAD -- > /dev/null 2>&1 || diff_status=$?
 case $diff_status in
   0) fail 9 "merge-base (${merge_base}) から HEAD までの差分が空です" ;;
   1) ;;
@@ -731,7 +739,7 @@ create_private_directory_or_fail pre-merge-antigravity-review-state
 state_directory=$created_directory
 diff_file="$agy_directory/$DIFF_FILE_NAME"
 if ! run_git -C "$repository_root" diff --no-ext-diff --no-textconv --no-color \
-  --src-prefix=a/ --dst-prefix=b/ "$merge_base" HEAD > "$diff_file" 2> /dev/null; then
+  --src-prefix=a/ --dst-prefix=b/ "$merge_base" HEAD -- > "$diff_file" 2> /dev/null; then
   fail 1 "差分のファイルを書き出せません"
 fi
 
@@ -745,7 +753,7 @@ Review PR ${pr_number}, whose base branch is ${base_name}. The diff from the mer
 
 Report correctness bugs, security problems, and mistakes in tests that this change introduces. Do not report style preferences.
 
-Answer only in the format below, with no preamble and no closing remarks. Write the field values in Japanese. When there are no findings, answer exactly:
+Answer only in the format below, with no preamble and no closing remarks. Write the values of Cause class, Violated invariant, Impact, and Fix direction in Japanese. For Status, Severity, Confidence, Verification, and Disposition, write exactly one of the English values listed, without translating it. Write Location as a repository path and a line or range. When there are no findings, answer exactly:
 
 Status: pass
 

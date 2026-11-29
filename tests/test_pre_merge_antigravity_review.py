@@ -904,6 +904,35 @@ class WrapperSuccessTest(WrapperHarness):
             with self.subTest(keyword=keyword):
                 self.assertIn(keyword, prompt.lower())
 
+    def test_prompt_keeps_enumerated_values_in_english(self) -> None:
+        # 列挙値まで日本語に訳されると、runner が値を候補に無いものとして扱うため、
+        # 日本語で書く項目を自由記述の項目に限る。
+        result = self.run_wrapper()
+        self.assert_succeeded(result, "Status: pass")
+        prompt = self.recorded_prompt()
+        self.assertIn(
+            "Write the values of Cause class, Violated invariant, Impact, and Fix"
+            " direction in Japanese.",
+            prompt,
+        )
+        self.assertIn(
+            "For Status, Severity, Confidence, Verification, and Disposition, write"
+            " exactly one of the English values listed, without translating it.",
+            prompt,
+        )
+        self.assertNotIn("Write the field values in Japanese", prompt)
+
+    def test_file_named_like_a_revision_does_not_make_the_diff_ambiguous(
+        self,
+    ) -> None:
+        # revision と同じ名前のファイルがルートにあっても、git diff の引数が曖昧にならない。
+        (self.repo / "HEAD").write_text("a file named HEAD\n", encoding="utf-8")
+        self.git("add", "HEAD")
+        self.git("commit", "--quiet", "-m", "add a file named HEAD")
+        result = self.run_wrapper()
+        self.assert_succeeded(result, "Status: pass")
+        self.assertIn(b"a file named HEAD", self.recorded_cwd_files()[DIFF_FILE_NAME])
+
     def test_prompt_spells_out_the_answer_format(self) -> None:
         result = self.run_wrapper()
         self.assert_succeeded(result, "Status: pass")
@@ -1186,7 +1215,7 @@ class WrapperBaseFetchTest(WrapperHarness):
         fetch_calls = self.recorded_fetch_calls(self.git_log)
         self.assertEqual(1, len(fetch_calls), fetch_calls)
         self.assertIn(
-            " fetch origin +refs/heads/master:refs/remotes/origin/master",
+            " origin +refs/heads/master:refs/remotes/origin/master",
             fetch_calls[0],
         )
         diff = self.recorded_cwd_files()[DIFF_FILE_NAME]
@@ -1221,9 +1250,39 @@ class WrapperBaseFetchTest(WrapperHarness):
             " -c core.fsmonitor=false ",
             " -c core.splitIndex=false ",
             " -c core.hooksPath=/dev/null ",
+            " --no-tags ",
+            " --no-write-fetch-head ",
+            " --no-prune ",
+            " --recurse-submodules=no ",
         ):
             with self.subTest(option=option):
                 self.assertIn(option, f"{call} ")
+
+    def test_fetch_writes_only_the_remote_tracking_ref(self) -> None:
+        # 取得した履歴を指す tag を origin に置いても、ローカルに tag を作らず、FETCH_HEAD も
+        # 書かない。
+        self.add_local_origin()
+        self.git("switch", "--quiet", "master")
+        (self.repo / "master-only.txt").write_text("master only\n", encoding="utf-8")
+        self.git("add", "master-only.txt")
+        self.git("commit", "--quiet", "-m", "advance master")
+        advanced = self.git("rev-parse", "HEAD").strip()
+        self.git("tag", "fetched-tag", advanced)
+        self.git("push", "--quiet", "origin", "master", "refs/tags/fetched-tag")
+        self.git("tag", "-d", "fetched-tag")
+        self.git("update-ref", "refs/remotes/origin/master", self.base_commit)
+        self.git("switch", "--quiet", "feature")
+        git_dir = Path(self.git("rev-parse", "--absolute-git-dir").strip())
+        (git_dir / "FETCH_HEAD").unlink(missing_ok=True)
+        result = self.run_with_git_log(
+            gh_stdout=self.pull_request_payload(baseRefOid=advanced)
+        )
+        self.assert_succeeded(result, "Status: pass")
+        self.assertEqual(
+            advanced, self.git("rev-parse", "refs/remotes/origin/master").strip()
+        )
+        self.assertEqual("", self.git("tag", "--list").strip())
+        self.assertFalse((git_dir / "FETCH_HEAD").exists())
 
     def test_base_commit_still_missing_after_the_fetch(self) -> None:
         self.add_local_origin()
@@ -1711,14 +1770,15 @@ class WrapperScriptStaticTest(unittest.TestCase):
             "git check-ref-format --branch",
             "git rev-parse --verify HEAD",
             "git merge-base --is-ancestor <baseRefOid> refs/remotes/origin/<baseRefName>",
-            "git fetch origin +refs/heads/<baseRefName>:refs/remotes/origin/<baseRefName>",
+            "git fetch --no-tags --no-write-fetch-head --no-prune --recurse-submodules=no origin",
+            "+refs/heads/<baseRefName>:refs/remotes/origin/<baseRefName>",
             "git status --porcelain --untracked-files=all",
             "refs/remotes/origin/<baseRefName>",
             "git rev-parse --verify -q",
             "git status --porcelain",
             "git merge-base HEAD refs/remotes/origin/<baseRefName>",
-            "git diff --quiet <merge-base> HEAD",
-            "diff " + " ".join(DIFF_OPTIONS) + " <merge-base> HEAD",
+            "git diff --quiet <merge-base> HEAD --",
+            "diff " + " ".join(DIFF_OPTIONS) + " <merge-base> HEAD --",
             "--mode plan --output-format json",
             "--print-timeout 25m -p <prompt>",
             SETTINGS_TEMPLATE,
