@@ -216,22 +216,26 @@ remove_work_dir() {
   fi
 }
 
-# シグナル受信時は、起動中の agy に TERM を転送し、終了を最大 5 秒待つ。終わらなければ
-# KILL で止めてから明示的に exit し、EXIT trap で後始末する。
+# シグナル受信時は、起動中の agy に TERM を転送し、終了を 5 秒より長く (6 秒ほどまで)
+# 待つ。終わらなければ KILL で止めてから明示的に exit し、EXIT trap で後始末する。待つ
+# 時間は bash の SECONDS (経過秒数) で測る。sleep の回数で数える方法は、sleep の起動に
+# かかる時間の分だけ待ち時間が延び、遅い環境では 5 秒を大きく超えるため使わない。
+# SECONDS は起動時と現在の時刻をそれぞれ秒に切り捨てた差で、受信時の値に N を足した
+# 期限には、実際の経過時間が N - 1 秒を超えてから N 秒までの間に達する。5 秒より長く
+# 待つため、期限には 6 を足す。
 # pid は AGY_PID が未設定なら $! から取る。この script で background に起動するのは agy
 # だけなので、起動の直後で AGY_PID へ代入する前にシグナルを受けても $! が agy を指す
 # (起動前なら $! は空)。
 on_signal() {
-  local waited=0
   local pid=""
+  local deadline=$((SECONDS + 6))
   if [ "$AGY_STATE" = "running" ]; then
     pid="${AGY_PID:-$!}"
   fi
   if [ -n "$pid" ]; then
     kill -TERM "$pid" 2>/dev/null
-    while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt 50 ]; do
+    while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do
       sleep 0.1
-      waited=$((waited + 1))
     done
     kill -KILL "$pid" 2>/dev/null
   fi
