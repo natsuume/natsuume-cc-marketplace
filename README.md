@@ -441,9 +441,9 @@ Antigravity CLI (`agy`) とログイン、`jq` (必須)、`git` (working tree �
 
 merge 前に、current branch の PR の差分を Antigravity CLI (`agy`) で read-only でレビューするプラグインです。親セッションは `pre-merge-antigravity-review:antigravity-reviewer` subagent (`model: "sonnet"`) を固定の起動 prompt で起動します。runner は wrapper script を foreground で 1 回実行し、agy の回答を parent-safe な report (`Status: pass` / `findings` / `execution-failed`) に正規化して親セッションへ返します。
 
-wrapper は gh で current branch の PR を解決し、PR の base branch の remote-tracking ref (`refs/remotes/origin/<base>`) と HEAD の merge-base から HEAD までの差分をファイルに書いて agy に読ませます。base の ref は fetch しません。working tree に未コミットの変更か未追跡のファイルがある場合と、差分が空の場合は review しません。agy は git の work tree の外のディレクトリで起動し、`--settings` でセッション限定の権限設定を渡して、ファイルの書き込み・shell の実行・MCP・URL の取得と `$HOME` の下の認証情報の置き場所の読み取りを拒否します。あわせて、agy の実行前後の `.git` の設定・hook・info、HEAD の branch とその commit、working tree の内容を比べ、変化していれば失敗にします。model は agy の既定を使い、環境変数 `ANTIGRAVITY_REVIEW_MODEL` が設定されているときだけ `--model` に渡します。
+wrapper は gh で current branch の PR を解決し、PR の base branch の remote-tracking ref (`refs/remotes/origin/<base>`) と HEAD の merge-base から HEAD までの差分をファイルに書いて agy に読ませます。PR の base commit がその ref に含まれないときは、base branch を 1 度だけ fetch して判定し直します。ローカルの HEAD が PR の head と違う場合、working tree に未コミットの変更か未追跡のファイルがある場合、差分が空の場合はレビューしません。agy は git の work tree の外のディレクトリで起動し、`--settings` でセッション限定の権限設定を渡して、ファイルの書き込み・shell の実行・MCP・URL の取得と `$HOME` の下の認証情報の置き場所の読み取りを拒否します。あわせて、agy の実行前後の `.git` の設定・hook・info、HEAD の branch とその commit、working tree の内容を比べ、変化していれば失敗にします。model は agy の既定を使い、環境変数 `ANTIGRAVITY_REVIEW_MODEL` が設定されているときだけ `--model` に渡します。
 
-review の結果は runner の report として親セッションに返るだけで、記録は残しません。merge gate ([pre-merge-cross-review](#pre-merge-cross-review)) とは連携せず、hook・skill・SessionStart の常時注入も持ちません。wrapper の終了コードの契約と read-only の保証の範囲は [plugins/pre-merge-antigravity-review/README.md](plugins/pre-merge-antigravity-review/README.md) を参照してください。
+レビューの結果は runner の report として親セッションに返るだけで、記録は残しません。merge gate ([pre-merge-cross-review](#pre-merge-cross-review)) とは連携せず、hook・skill・SessionStart の常時注入も持ちません。wrapper の終了コードの契約と read-only の保証の範囲は [plugins/pre-merge-antigravity-review/README.md](plugins/pre-merge-antigravity-review/README.md) を参照してください。
 
 ### 機能
 

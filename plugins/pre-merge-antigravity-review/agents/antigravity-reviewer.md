@@ -1,6 +1,6 @@
 ---
 name: antigravity-reviewer
-description: current branch の PR の merge-base..HEAD の差分を Antigravity CLI (agy) で 1 回だけ read-only でレビューし、parent-safe な markdown report を親 session に返す runner subagent。Agent tool の subagent_type="pre-merge-antigravity-review:antigravity-reviewer", model="sonnet" で起動する。wrapper が agy を git の work tree の外のディレクトリで、書き込み・shell・MCP・URL の取得と認証情報の置き場所の読み取りを拒否する権限設定とともに起動する。この agent はファイルを書かず、リポジトリ・GitHub・PR への書き込みと Agent の起動を行わない。
+description: current branch の PR の merge-base..HEAD の差分を Antigravity CLI (agy) で 1 回だけ read-only でレビューし、parent-safe な markdown report を親 session に返す runner subagent。Agent tool の subagent_type="pre-merge-antigravity-review:antigravity-reviewer", model="sonnet" で起動する。wrapper が agy を git の work tree の外のディレクトリで、書き込み・shell・MCP・URL の取得と認証情報の置き場所の読み取りを拒否する権限設定とともに起動する。この agent はファイルを書かず、GitHub・PR への書き込みと Agent の起動を行わない。wrapper がリポジトリに書くのは、PR の base commit が手元に無いときに fetch で更新する base branch の remote-tracking ref だけである。
 tools: Bash, Read
 model: sonnet
 color: orange
@@ -140,7 +140,7 @@ Recovery direction: <概念的な次の一手>
 | 4 | agy-failed | agy のログイン状態、`ANTIGRAVITY_REVIEW_MODEL` の model 名、利用枠、agy が権限設定を受け付けるかを確認する |
 | 5 | workspace-modified | review の前後で、`.git` の設定・hook・info、HEAD の branch とその commit、または working tree の状態や内容が変わった。変更の主体 (agy、親 session、ユーザー) は区別できないため、親が `git status`・`git diff`・`git log` と `.git` の設定・hook で変更内容を確認する |
 | 6 | incomplete-response | agy の応答が途中で終わったか、拒否された操作があった。もう一度 review を起動するかは親が判断する |
-| 7 | pr-resolution | cwd が git の work tree の中にあること、current branch に PR があること、gh が認証済みであること、HEAD が branch を指していること、PR の base branch の remote-tracking ref が手元にあり HEAD と共通の祖先を持つことを確認する。ref が無い場合は、親が base branch を fetch してから起動し直す |
+| 7 | pr-resolution | cwd が git の work tree の中にあること、current branch に PR があること、gh が認証済みであること、HEAD が branch を指していることを確認する。ローカルの HEAD が PR の head と違う場合は、未 push の commit を push するか、remote の branch の先行分を pull して一致させてから起動し直す。wrapper による base branch の fetch が失敗した場合は remote の設定とネットワークを、fetch の後も PR の base commit が remote-tracking ref に含まれない場合は remote の設定と base branch の状態 (force-push など) を確認する。merge-base を求められない場合は、HEAD と base branch に共通の祖先があるか (shallow clone で履歴が足りないなど) を確認する |
 | 8 | dirty-worktree | working tree に未コミットの変更か未追跡のファイルがある。それらの扱い (commit や退避) を親が決め、working tree をきれいにしてから起動し直す |
 | 9 | empty-diff | merge-base から HEAD までの差分が空で、review する変更が無い。HEAD が PR の変更を含む commit を指しているかを確認する |
 | 上記以外の非 0 | other | HOME の値、一時ディレクトリの作成 (git の work tree の外に作れない場合を含む)、差分のファイルの書き出し、実行前の記録など、wrapper 内部の失敗。環境 (HOME、TMPDIR と /tmp の場所・空き・権限、git の版) を確認する |

@@ -10,8 +10,10 @@ git だけは symlink ではなく、呼び出しを記録してから本物の 
 
 review の対象のリポジトリは、tempfile の一時ディレクトリの中で、master に commit し、
 `refs/remotes/origin/master` を update-ref で作り、feature branch で commit して作る。
-wrapper の一時ディレクトリが残らないことは、TMPDIR をテスト専用の空ディレクトリにして、
-終了後も空であることで確かめる。
+fake gh は既定で、この repo の HEAD を PR の head、master の commit を PR の base commit と
+して返す。wrapper の fetch の検査は、同じ一時ディレクトリに作る local の bare repository を
+origin にして行い、ネットワークを使わない。wrapper の一時ディレクトリが残らないことは、
+TMPDIR をテスト専用の空ディレクトリにして、終了後も空であることで確かめる。
 """
 
 from __future__ import annotations
@@ -89,6 +91,12 @@ DIFF_OPTIONS = (
 )
 # fake gh が既定で返す PR の番号。prompt に含まれることを確かめやすい値にする。
 PR_NUMBER = 4817
+# wrapper が gh に求める PR の項目。
+PULL_REQUEST_FIELDS = "number,baseRefName,headRefOid,baseRefOid"
+# fake gh の JSON から項目を除くときに、値の代わりに渡す印。
+MISSING = object()
+# どの repo にも無い、形式としては正しい commit の名前。
+UNKNOWN_COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 # wrapper が agy に必ず渡す権限設定。ファイルの書き込み・shell・MCP・URL の取得・実行・
 # download を拒否し、$HOME の下の認証情報の置き場所の読み取りを拒否する。
@@ -352,11 +360,6 @@ def success_payload(response: str, **extra: object) -> dict:
     return payload
 
 
-def pull_request_payload(base: str = "master") -> dict:
-    """`gh pr view --json number,baseRefName` の stdout と同じ形の JSON object。"""
-    return {"baseRefName": base, "number": PR_NUMBER}
-
-
 def frontmatter_fields(text: str) -> dict[str, str]:
     """平坦な `key: value` 形式の frontmatter を辞書にする。"""
     match = FRONTMATTER.match(text)
@@ -484,9 +487,49 @@ class WrapperHarness(unittest.TestCase):
             fake.chmod(0o755)
         self.repo = self.base / "repo"
         init_pull_request_repository(self.repo, self.home)
+        # master の commit。PR の base commit (baseRefOid) の既定値で、merge-base でもある。
+        self.base_commit = self.git("rev-parse", "master").strip()
 
     def git(self, *args: str) -> str:
         return run_git(self.repo, self.home, *args)
+
+    def pull_request_payload(self, **overrides: object) -> dict:
+        """`gh pr view --json number,baseRefName,headRefOid,baseRefOid` の stdout と同じ形の
+        JSON object。headRefOid の既定値は呼び出した時点のローカルの HEAD。値に MISSING を
+        渡したキーは含めない。"""
+        payload: dict = {
+            "baseRefName": "master",
+            "baseRefOid": self.base_commit,
+            "headRefOid": self.git("rev-parse", "HEAD").strip(),
+            "number": PR_NUMBER,
+        }
+        payload.update(overrides)
+        return {key: value for key, value in payload.items() if value is not MISSING}
+
+    def add_local_origin(self) -> Path:
+        """テストの一時ディレクトリに bare repository を作って origin として登録し、master を
+        push する。ネットワークを使わずに wrapper の fetch を検査するために使う。"""
+        origin = self.base / "origin.git"
+        run_git(
+            self.base,
+            self.home,
+            "init",
+            "--quiet",
+            "--bare",
+            "--initial-branch=master",
+            str(origin),
+        )
+        self.git("remote", "add", "origin", str(origin))
+        self.git("push", "--quiet", "origin", "master")
+        return origin
+
+    def recorded_git_calls(self, git_log: Path) -> list[str]:
+        return read_text(git_log).splitlines() if git_log.exists() else []
+
+    def recorded_fetch_calls(self, git_log: Path) -> list[str]:
+        return [
+            call for call in self.recorded_git_calls(git_log) if " fetch " in f"{call} "
+        ]
 
     def tool_bin(self, *, with_jq: bool) -> Path:
         """wrapper が使うコマンドへの symlink と git の shim だけを置いたディレクトリ。"""
@@ -556,7 +599,7 @@ class WrapperHarness(unittest.TestCase):
             agy_stdout = json.dumps(agy_stdout, ensure_ascii=False)
         self.agy_stdout_file.write_text(agy_stdout, encoding="utf-8")
         if gh_stdout is None:
-            gh_stdout = pull_request_payload()
+            gh_stdout = self.pull_request_payload()
         if isinstance(gh_stdout, dict):
             gh_stdout = json.dumps(gh_stdout, ensure_ascii=False)
         fake_env = {
@@ -830,7 +873,7 @@ class WrapperSuccessTest(WrapperHarness):
             "update-ref", f"refs/remotes/origin/{base}", "refs/remotes/origin/master"
         )
         expected = self.expected_diff(f"refs/remotes/origin/{base}")
-        result = self.run_wrapper(gh_stdout=pull_request_payload(base))
+        result = self.run_wrapper(gh_stdout=self.pull_request_payload(baseRefName=base))
         self.assert_succeeded(result, "Status: pass")
         prompt = self.recorded_prompt()
         self.assertEqual({DIFF_FILE_NAME: expected}, self.recorded_cwd_files())
@@ -884,7 +927,7 @@ class WrapperSuccessTest(WrapperHarness):
         result = self.run_wrapper(cwd=subdirectory)
         self.assert_succeeded(result, "Status: pass")
         self.assertEqual(
-            ["pr", "view", "--json", "number,baseRefName"], self.recorded_gh_args()
+            ["pr", "view", "--json", PULL_REQUEST_FIELDS], self.recorded_gh_args()
         )
         self.assertEqual(os.path.realpath(subdirectory), self.recorded_gh_cwd())
 
@@ -1008,19 +1051,21 @@ class WrapperPullRequestResolutionTest(WrapperHarness):
         self.assertNotIn("GH-DETAIL-7a2c", result.stderr, "gh の stderr を流さない")
 
     def test_pr_number_that_is_not_all_digits(self) -> None:
-        cases: dict[str, dict] = {
-            "letters": {"baseRefName": "master", "number": "abc"},
-            "digits and letters": {"baseRefName": "master", "number": "12a"},
-            "empty": {"baseRefName": "master", "number": ""},
-            "null": {"baseRefName": "master", "number": None},
-            "missing": {"baseRefName": "master"},
-            "negative": {"baseRefName": "master", "number": -1},
-            "fraction": {"baseRefName": "master", "number": 1.5},
+        cases: dict[str, object] = {
+            "letters": "abc",
+            "digits and letters": "12a",
+            "empty": "",
+            "null": None,
+            "missing": MISSING,
+            "negative": -1,
+            "fraction": 1.5,
         }
-        for label, payload in cases.items():
+        for label, number in cases.items():
             with self.subTest(case=label):
                 self.setUp()
-                result = self.run_wrapper(gh_stdout=payload)
+                result = self.run_wrapper(
+                    gh_stdout=self.pull_request_payload(number=number)
+                )
                 self.assert_failed(result, 7, agy_invoked=False, gh_invoked=True)
 
     def test_base_name_starting_with_a_dash(self) -> None:
@@ -1028,33 +1073,199 @@ class WrapperPullRequestResolutionTest(WrapperHarness):
         self.git(
             "update-ref", "refs/remotes/origin/-master", "refs/remotes/origin/master"
         )
-        result = self.run_wrapper(gh_stdout=pull_request_payload("-master"))
+        result = self.run_wrapper(
+            gh_stdout=self.pull_request_payload(baseRefName="-master")
+        )
         self.assert_failed(result, 7, agy_invoked=False, gh_invoked=True)
 
     def test_base_name_that_violates_the_ref_name_rules(self) -> None:
         for base in ("", "bad..name", "has space", "tilde~1", "ends.lock"):
             with self.subTest(base=base):
                 self.setUp()
-                result = self.run_wrapper(gh_stdout=pull_request_payload(base))
+                result = self.run_wrapper(
+                    gh_stdout=self.pull_request_payload(baseRefName=base)
+                )
                 self.assert_failed(result, 7, agy_invoked=False, gh_invoked=True)
 
-    def test_missing_remote_tracking_ref_is_not_fetched(self) -> None:
-        git_log = self.base / "git-calls.log"
-        result = self.run_wrapper(
-            gh_stdout=pull_request_payload("develop"),
-            extra_env={"FAKE_GIT_LOG": str(git_log)},
-        )
-        self.assert_failed(result, 7, agy_invoked=False, gh_invoked=True)
-        for call in read_text(git_log).splitlines():
-            with self.subTest(call=call):
-                self.assertNotIn(" fetch", call)
+    def test_commit_names_that_are_not_40_lowercase_hex_digits(self) -> None:
+        invalid_values: dict[str, object] = {
+            "missing": MISSING,
+            "null": None,
+            "empty": "",
+            "short": "0123abc",
+            "not hex": "g" * 40,
+            "64 digits": "0" * 64,
+            "option": "--all",
+        }
+        for field in ("headRefOid", "baseRefOid"):
+            for label in (*invalid_values, "uppercase"):
+                with self.subTest(field=field, case=label):
+                    # commit の名前は repo ごとに変わるため、値は setUp の後に決める。
+                    self.setUp()
+                    if label == "uppercase":
+                        # 大文字にした正しい commit の名前。git は受け付けるが wrapper は拒否する。
+                        value = str(self.pull_request_payload()[field]).upper()
+                    else:
+                        value = invalid_values[label]
+                    result = self.run_wrapper(
+                        gh_stdout=self.pull_request_payload(**{field: value})
+                    )
+                    self.assert_failed(result, 7, agy_invoked=False, gh_invoked=True)
+
+    def test_local_head_that_differs_from_the_pr_head(self) -> None:
+        for label in ("local head is ahead", "pr head is unknown locally"):
+            with self.subTest(case=label):
+                self.setUp()
+                if label == "local head is ahead":
+                    # ローカルに未 push の commit がある。
+                    head = self.git("rev-parse", "HEAD~1").strip()
+                else:
+                    # remote の branch が先に進んでいる。
+                    head = UNKNOWN_COMMIT
+                result = self.run_wrapper(
+                    gh_stdout=self.pull_request_payload(headRefOid=head)
+                )
+                self.assert_failed(result, 7, agy_invoked=False, gh_invoked=True)
+                self.assert_wrapper_tmpdir_is_empty()
 
     def test_base_without_a_common_ancestor(self) -> None:
         empty_tree = self.git("hash-object", "-t", "tree", os.devnull).strip()
         orphan = self.git("commit-tree", empty_tree, "-m", "orphan").strip()
         self.git("update-ref", "refs/remotes/origin/orphan", orphan)
-        result = self.run_wrapper(gh_stdout=pull_request_payload("orphan"))
+        result = self.run_wrapper(
+            gh_stdout=self.pull_request_payload(baseRefName="orphan", baseRefOid=orphan)
+        )
         self.assert_failed(result, 7, agy_invoked=False, gh_invoked=True)
+
+
+class WrapperBaseFetchTest(WrapperHarness):
+    """PR の base commit が origin/<base> に含まれないときだけ 1 度 fetch して判定し直す。
+
+    origin は、テストの一時ディレクトリに作る local の bare repository である。
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.git_log = self.base / "git-calls.log"
+
+    def run_with_git_log(
+        self, gh_stdout: dict | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        return self.run_wrapper(
+            gh_stdout=gh_stdout, extra_env={"FAKE_GIT_LOG": str(self.git_log)}
+        )
+
+    def test_base_commit_already_in_the_remote_tracking_ref_is_not_fetched(
+        self,
+    ) -> None:
+        result = self.run_with_git_log()
+        self.assert_succeeded(result, "Status: pass")
+        self.assertEqual([], self.recorded_fetch_calls(self.git_log))
+
+    def test_stale_remote_tracking_ref_is_fetched_once(self) -> None:
+        self.add_local_origin()
+        self.git("switch", "--quiet", "master")
+        (self.repo / "master-only.txt").write_text("master only\n", encoding="utf-8")
+        self.git("add", "master-only.txt")
+        self.git("commit", "--quiet", "-m", "advance master")
+        advanced = self.git("rev-parse", "HEAD").strip()
+        self.git("push", "--quiet", "origin", "master")
+        # push で進んだ remote-tracking ref を、fetch する前の古い状態に戻す。
+        self.git("update-ref", "refs/remotes/origin/master", self.base_commit)
+        self.git("switch", "--quiet", "feature")
+        expected = run_git_bytes(
+            self.repo, self.home, "diff", *DIFF_OPTIONS, self.base_commit, "HEAD"
+        )
+        result = self.run_with_git_log(
+            gh_stdout=self.pull_request_payload(baseRefOid=advanced)
+        )
+        self.assert_succeeded(result, "Status: pass")
+        self.assertEqual(
+            advanced, self.git("rev-parse", "refs/remotes/origin/master").strip()
+        )
+        fetch_calls = self.recorded_fetch_calls(self.git_log)
+        self.assertEqual(1, len(fetch_calls), fetch_calls)
+        self.assertIn(
+            " fetch origin +refs/heads/master:refs/remotes/origin/master",
+            fetch_calls[0],
+        )
+        diff = self.recorded_cwd_files()[DIFF_FILE_NAME]
+        self.assertEqual(expected, diff)
+        self.assertNotIn(b"master-only.txt", diff)
+
+    def test_missing_remote_tracking_ref_is_fetched(self) -> None:
+        base = "release/next"
+        self.add_local_origin()
+        self.git("push", "--quiet", "origin", f"master:refs/heads/{base}")
+        self.git("update-ref", "-d", f"refs/remotes/origin/{base}")
+        result = self.run_with_git_log(
+            gh_stdout=self.pull_request_payload(baseRefName=base)
+        )
+        self.assert_succeeded(result, "Status: pass")
+        self.assertEqual(
+            self.base_commit,
+            self.git("rev-parse", f"refs/remotes/origin/{base}").strip(),
+        )
+        self.assertEqual(1, len(self.recorded_fetch_calls(self.git_log)))
+
+    def test_fetch_runs_with_the_common_git_options(self) -> None:
+        self.add_local_origin()
+        self.git("update-ref", "-d", "refs/remotes/origin/master")
+        result = self.run_with_git_log()
+        self.assert_succeeded(result, "Status: pass")
+        fetch_calls = self.recorded_fetch_calls(self.git_log)
+        self.assertEqual(1, len(fetch_calls), fetch_calls)
+        call = fetch_calls[0]
+        self.assertTrue(call.startswith("optional_locks=0 "), call)
+        for option in (
+            " -c core.fsmonitor=false ",
+            " -c core.splitIndex=false ",
+            " -c core.hooksPath=/dev/null ",
+        ):
+            with self.subTest(option=option):
+                self.assertIn(option, f"{call} ")
+
+    def test_base_commit_still_missing_after_the_fetch(self) -> None:
+        self.add_local_origin()
+        # ローカルにはあるが、origin の master からは到達できない commit。
+        side = self.git(
+            "commit-tree",
+            f"{self.base_commit}^{{tree}}",
+            "-p",
+            self.base_commit,
+            "-m",
+            "side",
+        ).strip()
+        result = self.run_with_git_log(
+            gh_stdout=self.pull_request_payload(baseRefOid=side)
+        )
+        self.assert_failed(result, 7, agy_invoked=False, gh_invoked=True)
+        self.assertEqual(1, len(self.recorded_fetch_calls(self.git_log)))
+        self.assert_wrapper_tmpdir_is_empty()
+
+    def test_fetch_failure(self) -> None:
+        cases = {
+            "no origin remote": {"with_origin": False, "base": "master"},
+            "base branch missing on origin": {"with_origin": True, "base": "develop"},
+        }
+        for label, case in cases.items():
+            with self.subTest(case=label):
+                self.setUp()
+                if case["with_origin"]:
+                    self.add_local_origin()
+                # どの repo にも無い base commit は、ローカルの ref に含まれず fetch を起こす。
+                payload = self.pull_request_payload(
+                    baseRefName=case["base"], baseRefOid=UNKNOWN_COMMIT
+                )
+                result = self.run_with_git_log(gh_stdout=payload)
+                self.assert_failed(result, 7, agy_invoked=False, gh_invoked=True)
+                self.assertEqual(1, len(self.recorded_fetch_calls(self.git_log)))
+                for line in result.stderr.splitlines():
+                    with self.subTest(line=line):
+                        self.assertTrue(
+                            line.startswith(f"{LOG_PREFIX} "),
+                            "git fetch の出力をそのまま流さない",
+                        )
 
 
 class WrapperDirtyWorktreeTest(WrapperHarness):
@@ -1077,6 +1288,12 @@ class WrapperDirtyWorktreeTest(WrapperHarness):
         result = self.run_wrapper()
         self.assert_failed(result, 8, agy_invoked=False, gh_invoked=True)
         self.assert_wrapper_tmpdir_is_empty()
+
+    def test_untracked_file_when_status_hides_untracked_files(self) -> None:
+        self.git("config", "status.showUntrackedFiles", "no")
+        (self.repo / "untracked.txt").write_text("untracked\n", encoding="utf-8")
+        result = self.run_wrapper()
+        self.assert_failed(result, 8, agy_invoked=False, gh_invoked=True)
 
 
 class WrapperEmptyDiffTest(WrapperHarness):
@@ -1164,7 +1381,8 @@ class WrapperIncompleteResponseTest(WrapperHarness):
 
 
 class WrapperWorkspaceGuardTest(WrapperHarness):
-    """agy の実行前後の変化を exit 5 として検知し、wrapper 自身はリポジトリを変えない。"""
+    """agy の実行前後の変化を exit 5 として検知する。fetch が要らない場合、wrapper 自身は
+    リポジトリを変えない。"""
 
     def test_created_untracked_file_is_workspace_modified(self) -> None:
         result = self.run_wrapper(
@@ -1489,8 +1707,12 @@ class WrapperScriptStaticTest(unittest.TestCase):
             STATE_DIRECTORY_PREFIX,
             DIFF_FILE_NAME,
             "git symbolic-ref --short -q HEAD",
-            "gh pr view --json number,baseRefName",
+            f"gh pr view --json {PULL_REQUEST_FIELDS}",
             "git check-ref-format --branch",
+            "git rev-parse --verify HEAD",
+            "git merge-base --is-ancestor <baseRefOid> refs/remotes/origin/<baseRefName>",
+            "git fetch origin +refs/heads/<baseRefName>:refs/remotes/origin/<baseRefName>",
+            "git status --porcelain --untracked-files=all",
             "refs/remotes/origin/<baseRefName>",
             "git rev-parse --verify -q",
             "git status --porcelain",
