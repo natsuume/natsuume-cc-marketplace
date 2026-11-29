@@ -25,10 +25,13 @@ if [ -z "$CONTEXT" ]; then
   exit 0
 fi
 
-# jq が失敗しても「exit は常に 0」の契約を守る。
-jq -n --arg ctx "$CONTEXT" '{
+# jq の出力はいったん変数に受け、成功したときだけ出す。失敗の途中までの出力を
+# hook の出力にせず、「exit は常に 0」の契約も守る。
+OUTPUT=$(jq -n --arg ctx "$CONTEXT" '{
   hookSpecificOutput: {
     hookEventName: "SubagentStart",
     additionalContext: $ctx
   }
-}' || exit 0
+}' 2>/dev/null) || exit 0
+
+printf '%s\n' "$OUTPUT"

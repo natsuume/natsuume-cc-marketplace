@@ -1701,6 +1701,26 @@ class RuleInjectionHookTest(unittest.TestCase):
                     output,
                 )
 
+    def path_with_failing_jq(self) -> str:
+        """stdout に途中まで書いてから非 0 で終わる jq の stub を置いた PATH。"""
+        tool_bin = Path(self.path_without_jq())
+        stub = tool_bin / "jq"
+        stub.write_text(
+            "#!/bin/sh\nprintf '{\"partial\":'\necho 'jq: error' >&2\nexit 5\n",
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+        return str(tool_bin)
+
+    def test_injectors_stay_silent_when_jq_fails_after_writing(self) -> None:
+        path_value = self.path_with_failing_jq()
+        for script in (SESSION_INJECTOR, SUBAGENT_INJECTOR):
+            with self.subTest(script=script.name):
+                result = self.run_injector(script, path_value=path_value)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual("", result.stdout)
+                self.assertEqual("", result.stderr)
+
     def test_injectors_stay_silent_without_jq(self) -> None:
         path_value = self.path_without_jq()
         for script in (SESSION_INJECTOR, SUBAGENT_INJECTOR):
@@ -1782,6 +1802,7 @@ class SessionRulesContractTest(unittest.TestCase):
             "コード差分の finding",
             "使用許可を明示",
             "助言の採否を親が判断",
+            "親の work tree の絶対パスに直し",
             "秘密情報",
             "秘密情報を含みうるファイル",
             "`.env`",
@@ -1857,6 +1878,11 @@ class SubagentRulesContractTest(unittest.TestCase):
         line = self.bullet("実行")
         self.assertIn("秘密情報を含みうるファイル", line)
         self.assertIn("`.env`", line)
+
+    def test_requests_name_files_by_repository_relative_path(self) -> None:
+        line = self.bullet("実行")
+        self.assertIn("リポジトリのルートからの相対 path", line)
+        self.assertNotIn("絶対パスで示す", line)
 
     def test_the_parent_decides_on_advice_unless_it_resumes_the_subagent(
         self,

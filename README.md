@@ -411,7 +411,7 @@ Antigravity CLI (`agy`) を read-only の助言役 (advisor) として相談す�
 
 wrapper は agy を `--output-format json` で起動し、応答の JSON の `status`・`denied_actions`・`response` を検査します。model は agy の既定を使い、環境変数 `ANTIGRAVITY_ADVISOR_MODEL` が設定されているときだけ `--model` に渡します。read-only は 2 段で守ります。agy はリポジトリの中で起動するとそのリポジトリの `.agents/` の hook・MCP・rules を読み込むため、wrapper は git の work tree の外の空のディレクトリを agy の cwd にし、リポジトリのファイルを絶対パスで読ませます。あわせて `--settings` でセッション限定の権限設定を渡し、ファイルの書き込み・shell の実行・MCP・URL の取得を権限のレベルで拒否します。加えて、cwd が git の work tree 内なら、wrapper が agy の実行前後の `.git` の設定・hook・info、HEAD・ref、working tree の内容を比較し、変化していれば失敗にします。`--mode plan` は権限の境界ではありません。agy の読み取りはローカルのどのファイルにも及び、global の `~/.gemini/config` の設定は効きます。
 
-いつ相談するかは、SessionStart hook がメインセッションに注入する規律で指示します。相談を検討する岐路は、実質的な作業の前・完了を宣言する前・行き詰まったとき・方針転換を検討するときの 4 つです。subagent には SubagentStart hook が簡約した規律を注入します。subagent は、委任指示が antigravity-advisor の使用を明示的に許可した場合だけ、相談 request を組み立てて親へ返します。agy・wrapper・runner は自分では起動しません。
+いつ相談するかは、SessionStart hook がメインセッションに注入する規律で指示します。相談を検討する岐路は、実質的な作業の前・完了を宣言する前・行き詰まったとき・方針転換を検討するときの 4 つです。規律に従った相談はユーザーへの確認なしに起き、request の本文と agy が読んだファイルの内容が model の提供元に送られます。subagent には SubagentStart hook が簡約した規律を注入します。subagent は、委任指示が antigravity-advisor の使用を明示的に許可した場合だけ、相談 request を組み立てて親へ返します。agy・wrapper・runner は自分では起動しません。
 
 助言はフラットに扱い、採否と理由を明示します。コード差分の finding を得る用途には使わず、設計・仕様の決定はユーザーの専権事項のままです。相談に失敗した場合は相談なしで作業を続け、理由を作業報告に含めます。wrapper の終了コードの契約と read-only の保証の範囲は [plugins/antigravity-advisor/README.md](plugins/antigravity-advisor/README.md) を参照してください。
 
