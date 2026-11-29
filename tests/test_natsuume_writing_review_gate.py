@@ -335,7 +335,12 @@ class WorkspaceTestCase(unittest.TestCase):
                 if link.exists() or link.is_symlink():
                     continue
                 source = Path(entry) / name
-                if source.is_file() and os.access(source, os.X_OK):
+                # macOS の /usr/sbin には stat できないファイルがあるため、読めないものは飛ばす。
+                try:
+                    usable = source.is_file() and os.access(source, os.X_OK)
+                except OSError:
+                    continue
+                if usable:
                     link.symlink_to(source)
         self.assertIsNone(shutil.which("jq", path=str(directory)))
         self.assertIsNotNone(shutil.which("git", path=str(directory)))
