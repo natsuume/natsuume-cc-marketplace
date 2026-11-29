@@ -226,20 +226,25 @@ remove_work_dir() {
 # pid は AGY_PID が未設定なら $! から取る。この script で background に起動するのは agy
 # だけなので、起動の直後で AGY_PID へ代入する前にシグナルを受けても $! が agy を指す
 # (起動前なら $! は空)。timer を起動するのは pid を決めた後である。
+# handler の先頭で trap 対象のシグナルを無視に切り替え、待っている間に次のシグナルを受けても
+# handler を入れ子で実行しない。入れ子で実行すると、内側の handler が `$!` から timer を agy と
+# みなしたり、外側の timer を止めずに終わったりするため。timer はシグナルを無視した状態を
+# 引き継ぐので KILL で止め、script の stdout / stderr を握らないよう /dev/null へ向けて起動する。
 on_signal() {
   local pid="" timer=""
+  trap '' HUP INT QUIT TERM
   if [ "$AGY_STATE" = "running" ]; then
     pid="${AGY_PID:-$!}"
   fi
   if [ -n "$pid" ]; then
     kill -TERM "$pid" 2>/dev/null
-    sleep 5 &
+    sleep 5 > /dev/null 2>&1 &
     timer=$!
     while kill -0 "$pid" 2>/dev/null && kill -0 "$timer" 2>/dev/null; do
       sleep 0.1
     done
     kill -KILL "$pid" 2>/dev/null
-    kill "$timer" 2>/dev/null
+    kill -KILL "$timer" 2>/dev/null
   fi
   exit 1
 }
