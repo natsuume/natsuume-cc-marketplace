@@ -421,20 +421,30 @@ class WorkspaceTestCase(unittest.TestCase):
     # --- push gate -----------------------------------------------------------------
 
     def run_gate(
-        self, command: str, cwd: Path, env: dict[str, str] | None = None
+        self,
+        command: str,
+        cwd: Path | None,
+        env: dict[str, str] | None = None,
+        process_cwd: Path | None = None,
     ) -> subprocess.CompletedProcess[bytes]:
-        """PreToolUse (Bash) の hook input で push gate を起動する (gate は常に exit 0)。"""
+        """PreToolUse (Bash) の hook input で push gate を起動する (gate は常に exit 0)。
+
+        cwd は hook input の `cwd` (None なら入れない)。process_cwd は hook の process の cwd で、
+        省略すると cwd と同じにする。
+        """
         assert BASH is not None
-        payload = {
+        payload: dict = {
             "session_id": SESSION_ID,
             "transcript_path": "/dev/null",
             "hook_event_name": "PreToolUse",
             "tool_name": "Bash",
             "tool_input": {"command": command, "description": "push する"},
-            "cwd": str(cwd),
         }
+        if cwd is not None:
+            payload["cwd"] = str(cwd)
+        run_cwd = process_cwd or cwd or self.root
         stdin = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        result = run_process([BASH, str(PUSH_GATE)], cwd, env or self.env, stdin)
+        result = run_process([BASH, str(PUSH_GATE)], run_cwd, env or self.env, stdin)
         self.assertEqual(result.returncode, 0, decode(result.stderr))
         return result
 
@@ -1608,6 +1618,47 @@ class PushGateRecordMatchingTest(WorkspaceTestCase):
 
         self.write_record(linked.git_dir(), "wt-feature", linked.head(), "docs/wt.md")
         self.assert_allowed(self.run_gate(command, repository.path))
+
+    def test_push_runs_in_the_payload_cwd_not_the_hook_process_cwd(self) -> None:
+        repository = self.create_cloned_repository()
+        repository.git("switch", "-q", DEFAULT_BRANCH)
+        linked_path = self.root / "linked"
+        repository.git(
+            "worktree",
+            "add",
+            "-b",
+            "wt-feature",
+            str(linked_path),
+            f"origin/{DEFAULT_BRANCH}",
+        )
+        linked = Repository(linked_path, self.env)
+        self.add_document(linked, "docs/wt.md")
+        # 前の Bash 呼び出しで worktree に cd した後の push: payload の cwd は worktree で、
+        # hook の process の cwd は master のメインの checkout。
+        reason = self.deny_reason(
+            self.run_gate(PLAIN_PUSH, linked_path, process_cwd=repository.path)
+        )
+        self.assertIn(linked.absolute("docs/wt.md"), reason)
+        self.write_record(linked.git_dir(), "wt-feature", linked.head(), "docs/wt.md")
+        self.assert_allowed(
+            self.run_gate(PLAIN_PUSH, linked_path, process_cwd=repository.path)
+        )
+
+    def test_push_without_a_usable_payload_cwd_is_denied(self) -> None:
+        repository = self.create_cloned_repository()
+        repository.write("tool.py", "print('changed')\n")
+        repository.commit_all("change code")
+        cases = {
+            "cwd が無い": None,
+            "存在しない directory": self.root / "missing",
+        }
+        for label, cwd in cases.items():
+            with self.subTest(case=label):
+                reason = self.deny_reason(
+                    self.run_gate(PLAIN_PUSH, cwd, process_cwd=repository.path)
+                )
+                self.assertIn(DENY_HEADLINE, reason)
+                self.assertIn("cwd", reason)
 
 
 class RecordThenPushTest(WorkspaceTestCase):

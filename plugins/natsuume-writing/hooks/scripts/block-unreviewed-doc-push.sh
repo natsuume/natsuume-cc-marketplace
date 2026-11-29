@@ -44,8 +44,9 @@
 #      - 削除以外の refspec があれば、手順 9 の後で tag かどうかを確かめる
 #      - それ以外は現在の branch の push として以降の検査に進む。別 branch の refspec・`--all`
 #        等の拒否はしない (pre-push-review の gate に任せる)
-#   8. resolve_push_target で target cwd を求める。失敗したら deny (target を決定的に解析
-#      できない形)
+#   8. hook input の `cwd` (Bash tool の作業ディレクトリ) に移ってから、resolve_push_target で
+#      target cwd を求める。`cwd` が無い・絶対 path でない・移れない場合と、resolve_push_target
+#      が失敗した場合 (target を決定的に解析できない形) は deny
 #   9. `git -C <target> rev-parse --absolute-git-dir` が失敗したら deny (git repo ではない)。
 #      手順 7 で残した refspec がすべて削除か既存の tag (`+` を剥がした src が `refs/tags/<src>`
 #      として存在する。`git show-ref --verify` で確かめる) なら exit 0。tag の有無は target の
@@ -281,6 +282,26 @@ for refspec in "${REFSPECS[@]}"; do
   esac
 done
 if [ "${#REFSPECS[@]}" -gt 0 ] && [ "${#NON_DELETION_REFSPECS[@]}" -eq 0 ]; then
+  exit 0
+fi
+
+# push が動く directory は Bash tool の cwd (hook input の `cwd`) で、hook の process の cwd とは
+# 限らない (Bash tool の cwd は呼び出しをまたいで持続するため)。resolve_push_target は `$PWD`
+# から解決するので、先に hook input の `cwd` へ移る。cwd が無い・絶対 path でない・移れない
+# 場合は、別の checkout で判定しないよう deny する (自分の process の cwd には fallback しない)。
+PAYLOAD_CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null) || PAYLOAD_CWD=""
+case "$PAYLOAD_CWD" in
+  /*) cd "$PAYLOAD_CWD" 2>/dev/null || PAYLOAD_CWD="" ;;
+  *) PAYLOAD_CWD="" ;;
+esac
+if [ -z "$PAYLOAD_CWD" ]; then
+  REASON=$(cat <<'EOF'
+プッシュをブロックしました。 hook の入力の cwd (Bash tool の作業ディレクトリ) が無いか、移れない directory のため、natsuume-writing の push gate は push する repository を判定できません。
+
+作業ディレクトリが存在する directory を指しているかを確かめてから、もう一度 git push を実行してください。
+EOF
+)
+  deny "$REASON"
   exit 0
 fi
 

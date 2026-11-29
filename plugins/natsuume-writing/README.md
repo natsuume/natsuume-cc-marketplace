@@ -95,6 +95,7 @@ push gate は fail-closed です。次の場合は、文書の変更の有無に
 
 - jq が無い
 - push 先の repository を解析できない形のコマンド (`pushd dir && git push` など) で push している
+- hook の入力の `cwd` (Bash tool の作業ディレクトリ) が無いか、移れない directory を指している。push gate はこの directory を起点に push 先の repository を求める
 - 1 回の Bash 呼び出しに `git push` が 2 つ以上ある
 - 同じ Bash 呼び出しの中で、`git push` より前に HEAD や branch を動かす git コマンド (`git commit` / `git merge` / `git switch` など) を実行している。push gate は Bash 呼び出しを実行する前の HEAD で判定するため、push される内容を検査できない
 - push 先が git の repository ではない
