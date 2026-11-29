@@ -10,7 +10,7 @@
   hook を実際に spawn して確認する
 - B. `.claude-plugin/marketplace.json` の top-level `renames` が、配布から取り下げた
   plugin 名を `null` に対応づける (利用者に削除通知が届く)
-- C. gate 系 4 plugin の README の `## 既知の制約` 節が、PowerShell tool / Monitor tool
+- C. gate 系 5 plugin の README の `## 既知の制約` 節が、PowerShell tool / Monitor tool
   経由で発行されたコマンドを gate が観測しないことを明記する
 - D. 18 plugin の version が 4 箇所 (plugin.json / marketplace.json / 直下 README の
   一覧テーブル / plugin README の `## バージョン` 節) で一致する
@@ -114,6 +114,9 @@ EXPECTED_COMMAND_HOOKS: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] 
     ),
     "natsuume-writing": (
         ("SessionStart", script_path("inject-core.sh"), ()),
+        ("PreToolUse", script_path("block-unreviewed-doc-push.sh"), ()),
+        ("PostToolUse", script_path("record-review.sh"), ()),
+        ("UserPromptExpansion", script_path("record-review.sh"), ()),
     ),
     "pre-merge-cross-review": (
         ("SessionStart", script_path("inject-merge-order-rules.sh"), ()),
@@ -196,8 +199,8 @@ EXPECTED_DESCRIPTION_DIGESTS: dict[str, tuple[int, str] | None] = {
         "8e55e12971027e180cddba7a861d505310ef4bf37c7753926cdfa232cac0d02a",
     ),
     "natsuume-writing": (
-        224,
-        "a24d5b1d023b9944ebdc03ab09d81cf3e0bd2936443587e45ceef5b27fce95f4",
+        655,
+        "98fda1f0262460a801fcf82bc517b1141123654238dab065df30d1a76845f9a4",
     ),
     "pre-merge-cross-review": None,
     "pre-push-codex-review": (
@@ -228,6 +231,7 @@ GATE_PLUGIN_NAMES = (
     "pre-push-codex-review",
     "pre-merge-cross-review",
     "cross-model-advisor",
+    "natsuume-writing",
 )
 UNOBSERVED_TOOL_KEYWORDS = (
     "CLAUDE_CODE_USE_POWERSHELL_TOOL=1",
@@ -244,14 +248,14 @@ EXPECTED_PLUGIN_VERSIONS: dict[str, str] = {
     "git-guardrails": "0.7.6",
     "enforce-draft-pr": "0.5.8",
     "auto-lint-check": "0.8.4",
-    "pre-push-review": "7.1.0",
-    "pre-push-codex-review": "4.1.0",
-    "pre-merge-cross-review": "4.1.0",
+    "pre-push-review": "7.1.1",
+    "pre-push-codex-review": "4.1.1",
+    "pre-merge-cross-review": "4.1.1",
     "update-default-branch": "0.4.7",
     "natsuume-statusline": "0.11.8",
     "agent-discipline": "4.1.3",
     "ui-discipline": "0.6.0",
-    "natsuume-writing": "0.13.1",
+    "natsuume-writing": "0.14.0",
     "cross-model-advisor": "6.0.1",
     "antigravity-advisor": "0.1.0",
     "rate-limit": "0.5.5",

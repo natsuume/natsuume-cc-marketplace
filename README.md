@@ -25,14 +25,14 @@ claude plugin install git-guardrails@natsuume-plugins
 | [git-guardrails](#git-guardrails) | 0.7.6 | GitHub Flow を構造強制するプラグイン。デフォルトブランチ (master/main) への直接書き込み経路 (commit / push / master/main を head とする PR 作成) を PreToolUse hook で deny し、変更を GitHub 上の PR merge 経由のみに限定する |
 | [enforce-draft-pr](#enforce-draft-pr) | 0.5.8 | `gh pr create` に `--draft` を自動付与する PreToolUse hook プラグイン (任意導入)。PR を常に draft として作成させ、レビューを経て ready 化する運用を支える |
 | [auto-lint-check](#auto-lint-check) | 0.8.4 | 編集後の自動フォーマット適用、git commit 直前の staged ファイル lint、commit 直後の HEAD 再 lint を行うプラグイン。lint の ignore コメント挿入も編集時に禁止する |
-| [pre-push-review](#pre-push-review) | 7.1.0 | `git push` 前に 2 つのレビュー (code review / security review) の完了を強制するプラグイン。レビュー済みマーカーと「commit 列 (HEAD / merge-base の OID) + ブランチ全差分」の同一性検証により、未レビューの commit が remote に到達するのを構造的にブロックする |
-| [pre-push-codex-review](#pre-push-codex-review) | 4.1.0 | `git push` 前に codex review の完了を強制する gate。pre-push-review core と併用で 3 レビュー構成になる |
-| [pre-merge-cross-review](#pre-merge-cross-review) | 4.1.0 | `gh pr merge` 前に codex review 完了 (PR 番号と head SHA を記録したローカル記録) を確認する軽量 merge gate。個人環境向けに「merge 前に 1 回だけ codex review」を成立させる |
+| [pre-push-review](#pre-push-review) | 7.1.1 | `git push` 前に 2 つのレビュー (code review / security review) の完了を強制するプラグイン。レビュー済みマーカーと「commit 列 (HEAD / merge-base の OID) + ブランチ全差分」の同一性検証により、未レビューの commit が remote に到達するのを構造的にブロックする |
+| [pre-push-codex-review](#pre-push-codex-review) | 4.1.1 | `git push` 前に codex review の完了を強制する gate。pre-push-review core と併用で 3 レビュー構成になる |
+| [pre-merge-cross-review](#pre-merge-cross-review) | 4.1.1 | `gh pr merge` 前に codex review 完了 (PR 番号と head SHA を記録したローカル記録) を確認する軽量 merge gate。個人環境向けに「merge 前に 1 回だけ codex review」を成立させる |
 | [update-default-branch](#update-default-branch) | 0.4.7 | PR マージ報告を契機にデフォルトブランチを最新化し、追跡先が消えたローカルブランチを片付けるプラグイン |
 | [natsuume-statusline](#natsuume-statusline) | 0.11.8 | Claude Code の statusLine 表示 (パス / repo / branch / 変更量 / context 使用量 / レートリミット) を提供するプラグイン。`/natsuume-statusline:setup` で `~/.claude/settings.json` に登録する |
 | [agent-discipline](#agent-discipline) | 4.1.3 | 作業規律を SessionStart / UserPromptSubmit / SubagentStart の hook で配送し、gh issue/pr body の未決定事項を PreToolUse で検知するプラグイン |
 | [ui-discipline](#ui-discipline) | 0.6.0 | UI 実装の 3 規律を SessionStart / SubagentStart で常時注入し、残り 7 規律の本文と具体例を ui-patterns Skill が提供するプラグイン |
-| [natsuume-writing](#natsuume-writing) | 0.13.1 | natsuume の文体規則でテックブログ・技術書・社内技術文書の執筆を支援し、文章作成一般のルールを成果物の日本語の文章すべてに適用するプラグイン |
+| [natsuume-writing](#natsuume-writing) | 0.14.0 | natsuume の文体規則でテックブログ・技術書・社内技術文書の執筆を支援し、文章作成一般のルールを成果物の日本語の文章すべてに適用するプラグイン |
 | [cross-model-advisor](#cross-model-advisor) | 6.0.1 | Codex を advisor として相談し、Codex rescue / review / advisor を role 固有 runner subagent に閉じ込めて追跡喪失から復旧する。codex-advisor-runner が review cadence checkpoint の attestation footer を発行する (要 openai-codex plugin + Codex CLI) |
 | [antigravity-advisor](#antigravity-advisor) | 0.1.0 | Antigravity CLI (agy) を read-only の advisor として相談する `/antigravity-advisor:consult` Skill と、agy を git の work tree の外の空のディレクトリで 1 回起動して助言を返す runner subagent を提供するプラグイン (要 agy CLI + jq) |
 | [rate-limit](#rate-limit) | 0.5.5 | Claude 自身がサブスクリプション usage limit (5h/週次の使用率と reset 時刻) を自律取得する `/rate-limit:status` Skill と、codex (OpenAI) の rate limit (週次枠使用率・reset 時刻) を取得する `/rate-limit:codex-status` Skill を提供するプラグイン。`/rate-limit:setup` で statusline キャッシュ連携を登録する |
@@ -338,7 +338,7 @@ UI (フロントエンド) 実装時の規律を配送するプラグインで�
 
 テックブログ・技術書・社内技術文書の執筆を支援し、文章作成一般のルールを提供するプラグインです。成果物として書く日本語の文章すべて (チャットでの応答を除く) に適用する文章作成一般のルールを `rules/general-writing.md` に、natsuume の過去執筆物から抽象化した技術文書の執筆ルール (文体コア + 書籍・ブログ・社内技術文書の媒体プロファイル) を `rules/writing-rules.md` に配置します。2 層の要点をまとめた `rules/core-summary.md` を SessionStart で常時注入します。詳細ルールは共有 Skills が同じルールファイルから読みます。
 
-現時点では rules 配置 + SessionStart コア注入 hook + outline skill (章立ての壁打ち + インファイルスケルトン書き込み) + draft skill (スケルトンからのたたき台一括生成 + 未検証事項の TODO 明示) + review skill (文体・構成・技術的/事実の正確さ・表記の 4 観点レビュー。技術文書以外の文章も対象) を提供します。文書ファイルと PR・issue の本文の地の文を書いた・書き換えたときは、完了とする前に review を 1 回実行し、指摘を反映するよう文章作成一般のルールで定めています。
+現時点では rules 配置 + SessionStart コア注入 hook + review の記録と push gate の hook + outline skill (章立ての壁打ち + インファイルスケルトン書き込み) + draft skill (スケルトンからのたたき台一括生成 + 未検証事項の TODO 明示) + review skill (文体・構成・技術的/事実の正確さ・表記の 4 観点レビュー。技術文書以外の文章も対象) を提供します。文書ファイルと PR・issue の本文の地の文を書いた・書き換えたときは、完了とする前に review を 1 回実行し、指摘を反映するよう文章作成一般のルールで定めています。branch で追加・変更したテキスト系文書に review の記録が無いと、push gate が `git push` を止めます (記録の付き方と照合の規則は plugin README を参照)。
 
 ### 機能
 
@@ -347,6 +347,8 @@ UI (フロントエンド) 実装時の規律を配送するプラグインで�
 | Hook 名 | イベント | 説明 |
 |---------|---------|------|
 | `inject-core` | SessionStart | `rules/core-summary.md` と `rules/` の絶対パス (`(参照パス)` 行) を `additionalContext` として常時注入する |
+| `record-review` | PostToolUse (`Skill`) / UserPromptExpansion | `/natsuume-writing:review` を起動したとき、引数に書かれた既存の文書ファイルのうち作業ディレクトリの work tree の中にあるものの path を、その work tree の git-dir に branch ごとに記録する |
+| `block-unreviewed-doc-push` | PreToolUse (`Bash`) | `git push` のとき、branch で追加・変更したテキスト系文書のうち review の記録が無いものがあれば deny し、`/natsuume-writing:review <path...>` を案内する |
 
 #### Skills
 

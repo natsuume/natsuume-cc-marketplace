@@ -1,12 +1,12 @@
-"""pre-push-review / pre-push-codex-review / cross-model-advisor 間の共有 lib 同一性契約
-(issue #378 Phase A)。
+"""pre-push-review / pre-push-codex-review / natsuume-writing / cross-model-advisor 間の
+共有 lib 同一性契約。
 
-pre-push-review core と pre-push-codex-review は、それぞれ単独 install でも自立
-動作するため push gate の共通ロジック (`cmd-parser.sh` / `target-resolver.sh` /
-`diff-hash.sh` / `text-paths.sh`) を独立に保持する。正本 (canonical) は pre-push-review
-側で、pre-push-codex-review 側は byte-identical なコピーを保つ契約とする
-(`text-paths.sh` の pre-merge-cross-review 側コピーは tests/test_pre_merge_lib_copies.py
-が検査する)。
+pre-push-review core と pre-push-codex-review と natsuume-writing は、それぞれ単独
+install でも自立動作するため push gate の共通ロジック (`cmd-parser.sh` /
+`target-resolver.sh` / `diff-hash.sh` / `text-paths.sh`) を独立に保持する。正本
+(canonical) は pre-push-review 側で、pre-push-codex-review 側と natsuume-writing 側は
+byte-identical なコピーを保つ契約とする (`text-paths.sh` の pre-merge-cross-review 側
+コピーは tests/test_pre_merge_lib_copies.py が検査する)。
 
 `codex-companion-resolver.sh` と `stale-broker-guard.mjs` は逆方向で、
 pre-push-codex-review 側が正本、cross-model-advisor 側がそのコピーを保つ。
@@ -34,6 +34,7 @@ CORE_LIB = ROOT / "plugins" / "pre-push-review" / "hooks" / "scripts" / "lib"
 SPLIT_LIB = (
     ROOT / "plugins" / "pre-push-codex-review" / "hooks" / "scripts" / "lib"
 )
+WRITING_LIB = ROOT / "plugins" / "natsuume-writing" / "hooks" / "scripts" / "lib"
 CODEX_ADVISOR_RESOLVER = (
     ROOT / "plugins" / "cross-model-advisor" / "scripts" / "lib"
     / "codex-companion-resolver.sh"
@@ -53,8 +54,8 @@ ISOLATED_COMMIT_TEMPLATE_COPY = (
     / "isolated-commit-template.sh"
 )
 
-# pre-push-review core が canonical。pre-push-codex-review はこの byte-identical
-# コピーを保持する。
+# pre-push-review core が canonical。pre-push-codex-review と natsuume-writing は
+# この byte-identical コピーを保持する。
 CORE_CANONICAL_LIB_NAMES = (
     "cmd-parser.sh",
     "target-resolver.sh",
@@ -82,6 +83,11 @@ class SharedLibCopiesTest(unittest.TestCase):
         for name in CORE_CANONICAL_LIB_NAMES:
             with self.subTest(lib=name):
                 self.assert_byte_identical(CORE_LIB / name, SPLIT_LIB / name)
+
+    def test_core_libs_are_byte_identical_in_natsuume_writing(self) -> None:
+        for name in CORE_CANONICAL_LIB_NAMES:
+            with self.subTest(lib=name):
+                self.assert_byte_identical(CORE_LIB / name, WRITING_LIB / name)
 
     def test_codex_companion_resolver_is_byte_identical_in_codex_advisor(
         self,

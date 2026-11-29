@@ -1,5 +1,5 @@
 {
-  "description": "natsuume-writing の配送経路: SessionStart で文章作成一般と技術文書の執筆ルールの要点 (rules/core-summary.md) に rules ディレクトリの絶対パスを付けて additionalContext として常時注入する (inject-core.sh)。条件分岐なし。全文 (rules/general-writing.md / rules/writing-rules.md) は必要時に参照する。",
+  "description": "natsuume-writing の配送経路と review の push gate: SessionStart で文章作成一般と技術文書の執筆ルールの要点 (rules/core-summary.md) に rules ディレクトリの絶対パスを付けて additionalContext として常時注入する (inject-core.sh、条件分岐なし)。全文 (rules/general-writing.md / rules/writing-rules.md) は必要時に参照する。/natsuume-writing:review の起動 (PostToolUse の Skill と UserPromptExpansion) では、args に書かれた既存の文書ファイル (.md / .markdown / .rst / .adoc) のうち cwd の work tree の中にあるものの path を、その work tree の git-dir に branch と HEAD の OID とともに記録する (record-review.sh、fail-open)。PreToolUse (Bash) では git push を検知し、branch で追加・変更したテキスト系文書のうち review の記録が無いものがあれば deny する (block-unreviewed-doc-push.sh、fail-closed)。記録の形式と照合の規則は plugin README を参照。",
   "hooks": {
     "SessionStart": [
       {
@@ -7,6 +7,41 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/inject-core.sh",
+            "args": []
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/block-unreviewed-doc-push.sh",
+            "args": []
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^Skill$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record-review.sh",
+            "args": []
+          }
+        ]
+      }
+    ],
+    "UserPromptExpansion": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record-review.sh",
             "args": []
           }
         ]

@@ -92,6 +92,8 @@
 #     ハッシュで中間 attestation を書く
 #   - marker 書き込み hook: compute_review_hash のハッシュで marker を書き、
 #     中間 attestation との一致を検証して final marker へ昇格する
+#   - natsuume-writing の push gate (block-unreviewed-doc-push.sh): detect_base_branch
+#     だけを使い、branch の差分を取る基準の default branch を解決する
 
 # detect_base_branch [<target_cwd>]
 # 出力: default branch 名 (master/main 等)、検出失敗時は空文字列を返し非ゼロで exit
