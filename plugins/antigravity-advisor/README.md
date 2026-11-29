@@ -39,9 +39,9 @@ script は本文の全文を `hookSpecificOutput.additionalContext` に入れた
 
 | rule ID | 内容 |
 |---|---|
-| `antigravity-timing` | 実質的な作業の前・完了を宣言する前・行き詰まったとき・方針転換を検討するときに `/antigravity-advisor:consult` による相談を検討する。次の一手が直前のツール結果から一意に決まる場面では相談しない |
+| `antigravity-timing` | 実質的な作業の前・完了を宣言する前・行き詰まったとき・方針転換を検討するときに `/antigravity-advisor:consult` による相談を検討する。次の一手が直前のツール結果から一意に決まる場面では相談しない。相談のためだけにファイルや commit を作らない |
 | `antigravity-weight` | 助言をフラットに扱い、採否と理由を作業報告に明示する。自分で判断できない衝突は、self-contained な再相談を同じ論点につき 1 回だけ行う |
-| `antigravity-boundary` | 設計・仕様の決定をユーザーに委ね、コード差分の finding には使わない。subagent に相談させるときは使用許可を明示し、request に秘密情報を書かない。Antigravity が使えないときは相談なしで続け、理由を作業報告に含める |
+| `antigravity-boundary` | 設計・仕様の決定をユーザーに委ね、コード差分の finding には使わない。subagent に相談させるときは使用許可を明示し、subagent が返した相談 request の助言の採否は親が判断する。request に秘密情報を書かず、秘密情報を含みうるファイル (`.env` など) を読ませない。Antigravity が使えないときは相談なしで続け、理由を作業報告に含める |
 | `antigravity-runner` | 相談では runner を `model: "sonnet"` で起動し、メインセッションから wrapper や agy を直接実行しない (相談以外で agy を使う経路は対象外)。report を受け取るまで完了扱いにせず、classifier に起動を拒否されたらユーザーの許可を得てから再起動する |
 
 subagent 向けの規律は、委任指示が antigravity-advisor の使用を明示的に許可した場合だけ相談すると定めます。通常の subagent は相談のために agy・wrapper・runner を起動せず、相談 request を最終報告で親へ返します。`antigravity-advisor:antigravity-advisor-runner` と、agent 本文が agy を起動する手順を定めている subagent (`pre-merge-antigravity-review:antigravity-reviewer` など) は、agent 本文の手順に従います。

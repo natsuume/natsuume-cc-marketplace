@@ -1504,6 +1504,10 @@ class ConsultSkillContractTest(unittest.TestCase):
         self.assertIn("絶対パス", self.body)
         self.assertIn("絶対パスで列挙", self.body)
 
+    def test_request_does_not_name_files_that_may_hold_secrets(self) -> None:
+        self.assertIn("秘密情報を含みうるファイル", self.body)
+        self.assertIn("`.env`", self.body)
+
     def test_failure_handling(self) -> None:
         self.assertIn("Status: execution-failed", self.body)
         for failure_class in FAILURE_CLASSES:
@@ -1758,6 +1762,13 @@ class SessionRulesContractTest(unittest.TestCase):
             with self.subTest(juncture=juncture):
                 self.assertIn(juncture, section)
 
+    def test_completion_juncture_does_not_create_files_only_for_the_consult(
+        self,
+    ) -> None:
+        section = rule_section(self.text, "antigravity-timing")
+        self.assertIn("タスクの範囲内の成果物", section)
+        self.assertIn("相談のためだけにファイルや commit を作らない", section)
+
     def test_weight_keeps_advice_flat_and_limits_reconcile_calls(self) -> None:
         section = rule_section(self.text, "antigravity-weight")
         for literal in ("フラット", "採否", "reconcile", "1 回", "self-contained"):
@@ -1770,7 +1781,10 @@ class SessionRulesContractTest(unittest.TestCase):
             "AskUserQuestion",
             "コード差分の finding",
             "使用許可を明示",
+            "助言の採否を親が判断",
             "秘密情報",
+            "秘密情報を含みうるファイル",
+            "`.env`",
             "Status: execution-failed",
             "作業報告",
         ):
@@ -1832,9 +1846,30 @@ class SubagentRulesContractTest(unittest.TestCase):
                 self.assertIn(f"`{subagent_type}`", self.text)
         self.assertIn("相談のために agy と wrapper", self.text)
 
+    def bullet(self, label: str) -> str:
+        """`- **<label>**:` で始まる箇条の 1 行を返す。"""
+        prefix = f"- **{label}**:"
+        lines = [line for line in self.text.splitlines() if line.startswith(prefix)]
+        self.assertEqual(1, len(lines), label)
+        return lines[0]
+
+    def test_requests_do_not_name_files_that_may_hold_secrets(self) -> None:
+        line = self.bullet("実行")
+        self.assertIn("秘密情報を含みうるファイル", line)
+        self.assertIn("`.env`", line)
+
+    def test_the_parent_decides_on_advice_unless_it_resumes_the_subagent(
+        self,
+    ) -> None:
+        line = self.bullet("助言の扱い")
+        self.assertIn("採否は、親が判断する", line)
+        self.assertIn("再開した場合は、助言をフラットに扱う", line)
+        self.assertIn("最終報告", line)
+
     def test_failure_does_not_stop_the_work(self) -> None:
-        self.assertIn("フラット", self.text)
-        self.assertIn("最終報告", self.text)
+        line = self.bullet("失敗時")
+        self.assertIn("作業は続行", line)
+        self.assertIn("最終報告に含める", line)
 
 
 if __name__ == "__main__":
