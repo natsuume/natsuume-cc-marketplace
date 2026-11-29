@@ -35,6 +35,7 @@ claude plugin install git-guardrails@natsuume-plugins
 | [natsuume-writing](#natsuume-writing) | 0.14.0 | natsuume の文体規則でテックブログ・技術書・社内技術文書の執筆を支援し、文章作成一般のルールを成果物の日本語の文章すべてに適用するプラグイン |
 | [cross-model-advisor](#cross-model-advisor) | 6.0.1 | Codex を advisor として相談し、Codex rescue / review / advisor を role 固有 runner subagent に閉じ込めて追跡喪失から復旧する。codex-advisor-runner が review cadence checkpoint の attestation footer を発行する (要 openai-codex plugin + Codex CLI) |
 | [antigravity-advisor](#antigravity-advisor) | 0.1.0 | Antigravity CLI (agy) を read-only の advisor として相談する `/antigravity-advisor:consult` Skill と、agy を git の work tree の外の空のディレクトリで 1 回起動して助言を返す runner subagent を提供するプラグイン (要 agy CLI + jq) |
+| [pre-merge-antigravity-review](#pre-merge-antigravity-review) | 0.1.0 | merge 前に current branch の PR の merge-base..HEAD の差分を Antigravity CLI (agy) で read-only でレビューし、parent-safe な report を返す runner subagent を提供するプラグイン (要 agy CLI + jq + gh) |
 | [rate-limit](#rate-limit) | 0.5.5 | Claude 自身がサブスクリプション usage limit (5h/週次の使用率と reset 時刻) を自律取得する `/rate-limit:status` Skill と、codex (OpenAI) の rate limit (週次枠使用率・reset 時刻) を取得する `/rate-limit:codex-status` Skill を提供するプラグイン。`/rate-limit:setup` で statusline キャッシュ連携を登録する |
 | [antigravity-rate-limit](#antigravity-rate-limit) | 0.1.1 | Antigravity CLI (agy) の利用枠 (モデルのグループごとの週次枠・5 時間枠の残り割合と reset 時刻) を取得する `/antigravity-rate-limit:status` Skill を提供するプラグイン。`--max-used-percent <N>` で閾値判定する |
 | [session-handoff](#session-handoff) | 1.0.0 | context 使用率が閾値を超えたら handoff ドキュメントの作成を促し、次のセッション (`/clear`・起動直後) にその内容を自動注入するプラグイン。`/session-handoff:setup` で natsuume-statusline のキャッシュ連携を登録する |
@@ -433,6 +434,32 @@ Antigravity CLI (`agy`) とログイン、`jq` (必須)、`git` (working tree �
 ### キーワード
 
 `antigravity` `agy` `advisor` `second-opinion` `skill` `gemini`
+
+---
+
+## pre-merge-antigravity-review
+
+merge 前に、current branch の PR の差分を Antigravity CLI (`agy`) で read-only でレビューするプラグインです。親セッションは `pre-merge-antigravity-review:antigravity-reviewer` subagent (`model: "sonnet"`) を固定の起動 prompt で起動します。runner は wrapper script を foreground で 1 回実行し、agy の回答を parent-safe な report (`Status: pass` / `findings` / `execution-failed`) に正規化して親セッションへ返します。
+
+wrapper は gh で current branch の PR を解決し、PR の base branch の remote-tracking ref (`refs/remotes/origin/<base>`) と HEAD の merge-base から HEAD までの差分をファイルに書いて agy に読ませます。PR の base commit がその ref に含まれないときは、base branch を 1 度だけ fetch して判定し直します。ローカルの HEAD が PR の head と違う場合、working tree に未コミットの変更か未追跡のファイルがある場合、差分が空の場合はレビューしません。agy は git の work tree の外のディレクトリで起動し、`--settings` でセッション限定の権限設定を渡して、ファイルの書き込み・shell の実行・MCP・URL の取得と `$HOME` の下の認証情報の置き場所の読み取りを拒否します。あわせて、agy の実行前後の `.git` の設定・hook・info、HEAD の branch とその commit、working tree の内容を比べ、変化していれば失敗にします。model は agy の既定を使い、環境変数 `ANTIGRAVITY_REVIEW_MODEL` が設定されているときだけ `--model` に渡します。
+
+レビューの結果は runner の report として親セッションに返るだけで、記録は残しません。merge gate ([pre-merge-cross-review](#pre-merge-cross-review)) とは連携せず、hook・skill・SessionStart の常時注入も持ちません。wrapper の終了コードの契約と read-only の保証の範囲は [plugins/pre-merge-antigravity-review/README.md](plugins/pre-merge-antigravity-review/README.md) を参照してください。
+
+### 機能
+
+#### Agents
+
+| Agent 名 | 説明 |
+|---------|------|
+| `antigravity-reviewer` | `scripts/run-pre-merge-antigravity-review.sh` を foreground で 1 回実行し、成功時は agy の回答を正規化した finding の一覧を、失敗時は終了コードと失敗の分類を report として返す。tools は `Bash, Read`、model は `sonnet` に固定する |
+
+### 依存
+
+Antigravity CLI (`agy`) とログイン、`jq`、認証済みの `gh`、`git` 2.31 以降 (いずれも必須)
+
+### キーワード
+
+`antigravity` `agy` `review` `pre-merge` `gemini`
 
 ---
 

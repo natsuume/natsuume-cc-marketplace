@@ -1,0 +1,6 @@
+{
+  "name": "pre-merge-antigravity-review",
+  "version": "0.1.0",
+  "author": {"name": "natsuume", "url": "https://github.com/natsuume"},
+  "description": "merge 前に Antigravity (agy) で PR の差分を read-only でレビューする"
+}
