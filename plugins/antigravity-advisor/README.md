@@ -44,7 +44,7 @@ script は本文の全文を `hookSpecificOutput.additionalContext` に入れた
 | `antigravity-boundary` | 設計・仕様の決定をユーザーに委ね、コード差分の finding には使わない。subagent に相談させるときは使用許可を明示し、request に秘密情報を書かない。Antigravity が使えないときは相談なしで続け、理由を作業報告に含める |
 | `antigravity-runner` | 相談では runner を `model: "sonnet"` で起動し、メインセッションから wrapper や agy を直接実行しない。report を受け取るまで完了扱いにせず、classifier に起動を拒否されたらユーザーの許可を得てから再起動する |
 
-subagent 向けの規律は、委任指示が antigravity-advisor の使用を明示的に許可した場合だけ相談すると定めます。通常の subagent は agy・wrapper・runner を起動せず、相談 request を最終報告で親へ返します。`antigravity-advisor:antigravity-advisor-runner` は agent 本文の手順に従います。
+subagent 向けの規律は、委任指示が antigravity-advisor の使用を明示的に許可した場合だけ相談すると定めます。通常の subagent は相談のために agy・wrapper・runner を起動せず、相談 request を最終報告で親へ返します。`antigravity-advisor:antigravity-advisor-runner` と、agent 本文が agy を起動する手順を定めている subagent (`pre-merge-antigravity-review:antigravity-reviewer` など) は、agent 本文の手順に従います。
 
 本文の長さの上限は、メインセッション向けが cross-model-advisor の注入本文と同じ 8,000 文字 (UTF-16 code unit)、subagent を起動するたびに注入される subagent 向けが 2,000 文字で、テストで検査します。
 

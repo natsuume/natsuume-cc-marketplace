@@ -1818,8 +1818,15 @@ class SubagentRulesContractTest(unittest.TestCase):
             with self.subTest(literal=literal):
                 self.assertIn(literal, self.text)
 
-    def test_the_runner_follows_its_own_agent_body(self) -> None:
-        self.assertIn(f"`{RUNNER_SUBAGENT_TYPE}`", self.text)
+    def test_subagents_that_launch_agy_follow_their_own_agent_body(self) -> None:
+        # 自分の wrapper で agy を起動する別 plugin の runner にも同じ本文が注入される。
+        for subagent_type in (
+            RUNNER_SUBAGENT_TYPE,
+            "pre-merge-antigravity-review:antigravity-reviewer",
+        ):
+            with self.subTest(subagent_type=subagent_type):
+                self.assertIn(f"`{subagent_type}`", self.text)
+        self.assertIn("相談のために agy と wrapper", self.text)
 
     def test_failure_does_not_stop_the_work(self) -> None:
         self.assertIn("フラット", self.text)
