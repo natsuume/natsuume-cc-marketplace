@@ -18,8 +18,9 @@ fi
 # prompt ファイルは hooks/scripts/../prompts/ にある。
 PROMPTS_DIR=$(cd "$(dirname "$0")/../prompts" 2>/dev/null && pwd)
 
-# 注入本文を読む。読めない・空の場合は、欠けた注入で誤誘導しないよう何も出さずに終わる。
-CONTEXT=$(cat "$PROMPTS_DIR/antigravity-rules.md" 2>/dev/null)
+# 注入本文を読む。読み込みに失敗した (途中までしか読めなかった場合を含む)・空の場合は、
+# 欠けた注入で誤誘導しないよう何も出さずに終わる。
+CONTEXT=$(cat "$PROMPTS_DIR/antigravity-rules.md" 2>/dev/null) || exit 0
 
 if [ -z "$CONTEXT" ]; then
   exit 0

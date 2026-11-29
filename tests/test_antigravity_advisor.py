@@ -1721,6 +1721,29 @@ class RuleInjectionHookTest(unittest.TestCase):
                 self.assertEqual("", result.stdout)
                 self.assertEqual("", result.stderr)
 
+    def path_with_failing_cat(self) -> str:
+        """prompt を途中まで出力してから非 0 で終わる cat の stub と、本物の jq を置いた PATH。"""
+        tool_bin = self.base / "bin-with-failing-cat"
+        tool_bin.mkdir()
+        for command in ("dirname", "jq"):
+            located = shutil.which(command)
+            self.assertIsNotNone(located, command)
+            (tool_bin / command).symlink_to(located)
+        stub = tool_bin / "cat"
+        stub.write_text(
+            "#!/bin/sh\nprintf 'partial rules'\nexit 1\n", encoding="utf-8"
+        )
+        stub.chmod(0o755)
+        return str(tool_bin)
+
+    def test_injectors_stay_silent_when_the_prompt_read_fails_partway(self) -> None:
+        path_value = self.path_with_failing_cat()
+        for script in (SESSION_INJECTOR, SUBAGENT_INJECTOR):
+            with self.subTest(script=script.name):
+                result = self.run_injector(script, path_value=path_value)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual("", result.stdout)
+
     def test_injectors_stay_silent_without_jq(self) -> None:
         path_value = self.path_without_jq()
         for script in (SESSION_INJECTOR, SUBAGENT_INJECTOR):
@@ -1803,6 +1826,7 @@ class SessionRulesContractTest(unittest.TestCase):
             "使用許可を明示",
             "助言の採否を親が判断",
             "親の work tree の絶対パスに直し",
+            "抜粋を証拠として request に書き",
             "秘密情報",
             "秘密情報を含みうるファイル",
             "`.env`",
@@ -1883,7 +1907,8 @@ class SubagentRulesContractTest(unittest.TestCase):
         line = self.bullet("実行")
         self.assertIn("リポジトリのルートからの相対 path", line)
         self.assertNotIn("絶対パスで示す", line)
-        self.assertIn("必要な内容の抜粋を request に書く", line)
+        self.assertIn("主張の根拠にした箇所は抜粋を request に書き", line)
+        self.assertIn("自分が変更した、または新しく作ったファイル", line)
 
     def test_the_parent_decides_on_advice_unless_it_resumes_the_subagent(
         self,
