@@ -86,6 +86,7 @@ DIFF_OPTIONS = (
     "--no-ext-diff",
     "--no-textconv",
     "--no-color",
+    "--ignore-submodules=none",
     "--src-prefix=a/",
     "--dst-prefix=b/",
 )
@@ -252,7 +253,10 @@ TOOL_COMMANDS = (
 )
 
 # FAKE_GIT_LOG が設定されているときだけ、git の呼び出し (GIT_OPTIONAL_LOCKS の値と引数)
-# を記録してから本物の git を実行する shim。
+# を記録してから本物の git を実行する shim。FAKE_GIT_TRIGGER_ARG の引数を含む呼び出しでは、
+# 本物の git の後に、FAKE_GIT_COMMIT_AFTER の repo で空の commit を作り、FAKE_GIT_CREATE_AFTER
+# のファイルを作る (HEAD の照合から実行前の記録までの間に、別の操作で HEAD や working tree が
+# 変わった状態を作るため)。
 GIT_SHIM_TEMPLATE = r"""#!/bin/bash
 if [ -n "${FAKE_GIT_LOG:-}" ]; then
   {
@@ -262,6 +266,22 @@ if [ -n "${FAKE_GIT_LOG:-}" ]; then
     done
     printf '\n'
   } >> "$FAKE_GIT_LOG"
+fi
+if [ -n "${FAKE_GIT_TRIGGER_ARG:-}" ]; then
+  for arg in "$@"; do
+    if [ "$arg" = "$FAKE_GIT_TRIGGER_ARG" ]; then
+      "__REAL_GIT__" "$@"
+      status=$?
+      if [ -n "${FAKE_GIT_COMMIT_AFTER:-}" ]; then
+        "__REAL_GIT__" -C "$FAKE_GIT_COMMIT_AFTER" -c core.hooksPath=/dev/null \
+          commit --quiet --allow-empty -m "commit by another operation" > /dev/null 2>&1
+      fi
+      if [ -n "${FAKE_GIT_CREATE_AFTER:-}" ]; then
+        printf 'created by another operation\n' > "$FAKE_GIT_CREATE_AFTER"
+      fi
+      exit "$status"
+    fi
+  done
 fi
 exec "__REAL_GIT__" "$@"
 """
@@ -1206,6 +1226,66 @@ class WrapperBaseFetchTest(WrapperHarness):
         self.assert_succeeded(result, "Status: pass")
         self.assertEqual([], self.recorded_fetch_calls(self.git_log))
 
+    def test_head_moved_during_the_fetch_stops_before_agy(self) -> None:
+        # HEAD の照合の後 (fetch の間) に別の操作で HEAD が進むと、記録が review の範囲を
+        # 表さないため、agy を起動せず exit 7 で終える。
+        self.add_local_origin()
+        self.git("update-ref", "-d", "refs/remotes/origin/master")
+        result = self.run_wrapper(
+            extra_env={"FAKE_GIT_TRIGGER_ARG": "fetch", "FAKE_GIT_COMMIT_AFTER": str(self.repo)}
+        )
+        self.assert_failed(result, 7, agy_invoked=False)
+        self.assertIn("照合した後", result.stderr)
+
+    def test_untracked_file_created_after_the_dirty_check_stops_before_agy(
+        self,
+    ) -> None:
+        # dirty の検査の後 (空の差分の判定の間) に未追跡のファイルができると、実行前の記録で
+        # 見つけて agy を起動せず exit 8 で終える。
+        result = self.run_wrapper(
+            extra_env={
+                "FAKE_GIT_TRIGGER_ARG": "--quiet",
+                "FAKE_GIT_CREATE_AFTER": str(self.repo / "late.txt"),
+            }
+        )
+        self.assert_failed(result, 8, agy_invoked=False)
+        self.assertIn("照合した後", result.stderr)
+
+    def test_configured_refmap_does_not_update_other_refs(self) -> None:
+        # origin の fetch の設定が base branch を別の ref にも対応づけていても、その ref を
+        # 作らない。
+        self.add_local_origin()
+        self.git(
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "+refs/heads/master:refs/remotes/mirror/master",
+        )
+        self.git("update-ref", "-d", "refs/remotes/origin/master")
+        self.git("update-ref", "-d", "refs/remotes/origin/HEAD")
+        before = self.all_refs()
+        result = self.run_with_git_log()
+        self.assert_succeeded(result, "Status: pass")
+        expected = dict(before)
+        expected["refs/remotes/origin/master"] = self.base_commit
+        self.assertEqual(expected, self.all_refs())
+
+    def test_submodule_changes_are_not_hidden_by_the_diff_settings(self) -> None:
+        # submodule の commit の更新だけの差分も、利用者の diff.ignoreSubmodules の設定に
+        # よらず空の差分にせず、差分のファイルに含める。
+        self.git(
+            "update-index", "--add", "--cacheinfo", f"160000,{self.base_commit},vendored"
+        )
+        (self.repo / "vendored").mkdir()
+        self.git("commit", "--quiet", "-m", "add a submodule pointer")
+        self.git("config", "diff.ignoreSubmodules", "all")
+        result = self.run_wrapper()
+        self.assert_succeeded(result, "Status: pass")
+        self.assertIn(
+            f"Subproject commit {self.base_commit}".encode(),
+            self.recorded_cwd_files()[DIFF_FILE_NAME],
+        )
+
     def test_stale_remote_tracking_ref_is_fetched_once(self) -> None:
         self.add_local_origin()
         self.git("switch", "--quiet", "master")
@@ -1268,6 +1348,7 @@ class WrapperBaseFetchTest(WrapperHarness):
             " -c fetch.writeCommitGraph=false ",
             " -c remote.origin.followRemoteHEAD=never ",
             " --no-tags ",
+            " --refmap= ",
             " --no-write-fetch-head ",
             " --no-prune ",
             " --recurse-submodules=no ",
@@ -1708,6 +1789,9 @@ class ReviewerAgentContractTest(unittest.TestCase):
             "ちょうど 1 つ",
             "## Finding",
             "Failure class: incomplete-response",
+            # 但し書きの付いた pass を pass にしない。
+            "全体が `Status: pass` の 1 行だけの場合は",
+            "`Status: pass` の前後に他の文がある場合",
         ):
             with self.subTest(literal=literal):
                 self.assertIn(literal, self.body)
@@ -1802,15 +1886,15 @@ class WrapperScriptStaticTest(unittest.TestCase):
             "git rev-parse --verify HEAD",
             "git merge-base --is-ancestor <baseRefOid> refs/remotes/origin/<baseRefName>",
             "git -c fetch.writeCommitGraph=false -c remote.origin.followRemoteHEAD=never fetch",
-            "--no-tags --no-write-fetch-head --no-prune --recurse-submodules=no --no-auto-maintenance",
-            "origin +refs/heads/<baseRefName>:refs/remotes/origin/<baseRefName>",
+            "--no-tags --refmap= --no-write-fetch-head --no-prune --recurse-submodules=no",
+            "--no-auto-maintenance origin +refs/heads/<baseRefName>:refs/remotes/origin/<baseRefName>",
             "git status --porcelain --untracked-files=all",
             "refs/remotes/origin/<baseRefName>",
             "git rev-parse --verify -q",
             "git status --porcelain",
-            "git merge-base HEAD refs/remotes/origin/<baseRefName>",
-            "git diff --quiet --no-ext-diff --no-textconv <merge-base> HEAD --",
-            "diff " + " ".join(DIFF_OPTIONS) + " <merge-base> HEAD --",
+            "git merge-base <head> refs/remotes/origin/<baseRefName>",
+            "git diff --quiet --no-ext-diff --no-textconv --ignore-submodules=none <merge-base> <head> --",
+            "diff " + " ".join(DIFF_OPTIONS) + " <merge-base> <head> --",
             "--mode plan --output-format json",
             "--print-timeout 25m -p <prompt>",
             SETTINGS_TEMPLATE,

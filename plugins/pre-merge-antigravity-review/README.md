@@ -40,7 +40,7 @@ current branch の PR の merge-base..head 差分に対して、agent body の�
 tools は `Bash, Read`、model は `sonnet` に固定しています。
 
 1. `bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-pre-merge-antigravity-review.sh"` を foreground の Bash 1 回 (`timeout` 1800000) で、cwd を変えずに起動する。`${CLAUDE_PLUGIN_ROOT}` が空、または展開した path に wrapper が無い場合は、別の Bash で plugin cache を `find` で検索して version ディレクトリの semver が最も新しい wrapper の絶対 path を表示させ、その path を literal に書いた次の Bash で起動する
-2. wrapper が exit 0 で終わった場合は、agy の回答に `Status:` で始まる行がちょうど 1 つあり、その行が `Status: pass` か `Status: findings` であることを確かめる。`pass` で `## Finding` の見出しが無ければ `Status: pass` の report に、`findings` で `## Finding` の節が 1 つ以上あれば各節を正規化して `Status: findings` の report にする。それ以外の回答は `Status: execution-failed` (`Failure class: incomplete-response`) にする
+2. wrapper が exit 0 で終わった場合は、agy の回答に `Status:` で始まる行がちょうど 1 つあり、その行が `Status: pass` か `Status: findings` であることを確かめる。回答の全体 (先頭と末尾の空白・空行を除く) が `Status: pass` の 1 行だけなら `Status: pass` の report に、`findings` で `## Finding` の節が 1 つ以上あれば各節を正規化して `Status: findings` の report にする。それ以外の回答 (`Status: pass` の前後に他の文がある回答を含む) は `Status: execution-failed` (`Failure class: incomplete-response`) にする
 3. finding を正規化する。agy の Severity が `P0` なら `Severity: P1`・`Source severity: P0`・`Disposition: must-fix-before-merge` にし、Severity が無いか不正なら `Source severity: unknown`・`Severity: P1`・`Disposition: must-fix-before-merge` にする。ID は `AGY`、Location、Cause class から決定的に作る
 4. report を返す。`SubagentHandback` tool がある場合はその `message` として 1 回だけ渡す
 
@@ -94,11 +94,11 @@ Recovery direction: <概念的な次の一手>
 1. HEAD が branch を指していることを確かめる
 2. wrapper の cwd で `gh pr view --json number,baseRefName,headRefOid,baseRefOid` を実行し、current branch の PR の番号・base branch 名・head の commit・base の commit を得る。番号は数字だけでできていること、base branch 名は `-` で始まらず `git check-ref-format --branch` を満たすこと、2 つの commit は 40 桁の小文字の 16 進数であることを確かめる
 3. ローカルの HEAD の commit (`git rev-parse --verify HEAD`) が PR の head の commit と一致することを確かめる
-4. PR の base commit がローカルの `refs/remotes/origin/<base>` に含まれること (`git merge-base --is-ancestor` で ancestor であること) を確かめる。含まれない場合 (ref が無い場合を含む) は `git -c fetch.writeCommitGraph=false -c remote.origin.followRemoteHEAD=never fetch --no-tags --no-write-fetch-head --no-prune --recurse-submodules=no --no-auto-maintenance origin +refs/heads/<base>:refs/remotes/origin/<base>` を 1 度だけ実行して判定し直す。option は、tag の自動追従・FETCH_HEAD の書き込み・prune・submodule への再帰・fetch の後の自動メンテナンス・commit-graph の書き込み・remote の HEAD の追従 (git 2.48 以降で `refs/remotes/origin/HEAD` を作る) を止め、書き込むのを取得した object と base の remote-tracking ref だけにするために付ける
+4. PR の base commit がローカルの `refs/remotes/origin/<base>` に含まれること (`git merge-base --is-ancestor` で ancestor であること) を確かめる。含まれない場合 (ref が無い場合を含む) は `git -c fetch.writeCommitGraph=false -c remote.origin.followRemoteHEAD=never fetch --no-tags --refmap= --no-write-fetch-head --no-prune --recurse-submodules=no --no-auto-maintenance origin +refs/heads/<base>:refs/remotes/origin/<base>` を 1 度だけ実行して判定し直す。option は、tag の自動追従・設定済みの fetch の refmap による他の ref の更新・FETCH_HEAD の書き込み・prune・submodule への再帰・fetch の後の自動メンテナンス・commit-graph の書き込み・remote の HEAD の追従 (git 2.48 以降で `refs/remotes/origin/HEAD` を作る) を止め、書き込むのを取得した object と base の remote-tracking ref だけにするために付ける
 5. `git status --porcelain --untracked-files=all` の出力が空であること (未コミットの変更と未追跡のファイルが無いこと) を確かめる。利用者の `status.showUntrackedFiles` の設定によらず、未追跡のファイルを数える
-6. `git merge-base HEAD refs/remotes/origin/<base>` で merge-base を求め、merge-base から HEAD までの差分が空でないことを確かめる
+6. `git merge-base <head> refs/remotes/origin/<base>` で merge-base を求め、merge-base から `<head>` までの差分が空でないことを確かめる。`<head>` は、3 で PR の head と照合した commit で、HEAD を名前で解決し直さない
 
-差分は `git diff --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ <merge-base> HEAD --` で作るため、利用者の external diff・textconv・色・path の接頭辞の設定は差分のファイルに反映されません。テキスト系文書だけの差分も review し、差分の大きさの上限は設けません。
+差分は `git diff --no-ext-diff --no-textconv --no-color --ignore-submodules=none --src-prefix=a/ --dst-prefix=b/ <merge-base> <head> --` で作るため、利用者の external diff・textconv・色・submodule の変更を隠す設定・path の接頭辞の設定は差分のファイルに反映されません (6 の空の差分の判定も、同じ external diff・textconv・submodule の扱いで行います)。実行前の状態を記録した後に、HEAD の commit が照合した commit のままで、working tree が clean のままであることを確かめ直し、変わっていれば agy を起動せずに終わります (exit 7 または exit 8)。テキスト系文書だけの差分も review し、差分の大きさの上限は設けません。
 
 wrapper 専用の一時ディレクトリを `${TMPDIR:-/tmp}` の直下に 2 つ作ります。1 つは agy の cwd にするディレクトリで、差分のファイル `changes.diff` だけを置きます。もう 1 つは agy の stdout / stderr と working tree の記録を置く、agy に渡さないものです。作ったディレクトリが git の work tree の中にある場合は `/tmp` の直下に作り直し、それでも中なら exit 1 にします。一時ディレクトリはどちらも終了時に削除します。
 
@@ -152,8 +152,8 @@ agy の stdout (JSON 1 つ) を検査し、成功時は `.response` の本文だ
 | 4 | agy-failed | agy が非 0 で終了した (agy の cwd にするディレクトリに移れなかった場合を含む) |
 | 5 | workspace-modified | agy の実行前後で `.git` の設定・hook・info、HEAD の branch とその commit、status、working tree の内容のいずれかが変わった、または実行後の状態を記録できなかった |
 | 6 | incomplete-response | agy の stdout が JSON 1 つでない、`.status` が `SUCCESS` でない、`.denied_actions` が空でない、または `.response` が文字列でないか空 |
-| 7 | pr-resolution | cwd が git の work tree の外、detached HEAD、gh で PR を解決できない、PR の番号・base branch 名・head と base の commit が不正、ローカルの HEAD の commit を得られないか PR の head と違う、base branch の fetch の失敗、fetch の後も `refs/remotes/origin/<base>` を解決できないか PR の base commit を含まない、merge-base を求められない |
-| 8 | dirty-worktree | working tree に未コミットの変更か未追跡のファイルがある |
+| 7 | pr-resolution | cwd が git の work tree の外、detached HEAD、gh で PR を解決できない、PR の番号・base branch 名・head と base の commit が不正、ローカルの HEAD の commit を得られないか PR の head と違う、base branch の fetch の失敗、fetch の後も `refs/remotes/origin/<base>` を解決できないか PR の base commit を含まない、merge-base を求められない、実行前の記録の後に HEAD の commit が照合した commit と違う |
+| 8 | dirty-worktree | working tree に未コミットの変更か未追跡のファイルがある (実行前の記録の後にできた場合を含む) |
 | 9 | empty-diff | merge-base から HEAD までの差分が空 |
 
 agy の実行後に複数の条件が同時に成り立つ場合は、5 (workspace-modified) > 4 (agy-failed) > 6 (incomplete-response) の順に採用します。working tree の比較は agy の終了コードに関わらず必ず行います。exit 2・3・7・8・9 と、agy を起動する前の exit 1 では、agy を起動しません。HUP・INT・TERM を受けた場合は、それぞれ 129・130・143 で終了します。

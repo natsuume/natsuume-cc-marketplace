@@ -61,9 +61,9 @@ wrapper が 0 以外で終了した場合は、出力によらず下の「失敗
 `Status:` で始まる行を Status 行と呼び、`## Finding` で始まる見出しの行を Finding の見出しと呼ぶ。
 
 - Status 行がちょうど 1 つで、その行が `^Status: (pass|findings)$` に一致すること。これを満たさない場合は最後の規則に当たる
-- 値が `pass` で、Finding の見出しが無い場合は `Status: pass` / `Findings: 0` の report を返す
+- 値が `pass` で、本文の先頭と末尾の空白・空行を除いた全体が `Status: pass` の 1 行だけの場合は `Status: pass` / `Findings: 0` の report を返す。`Status: pass` の前後に他の文がある場合 (差分を読めなかった旨の但し書きなど) は pass にせず、最後の規則に当たる
 - 値が `findings` で、Finding の見出しが 1 つ以上ある場合は、各節を下の「finding の正規化」で写した `Status: findings` の report を返す
-- それ以外 (Status 行が無い・複数ある・値が `pass` と `findings` のどちらでもない、`pass` なのに Finding の見出しがある、`findings` なのに Finding の見出しが無い、本文が空) は `Status: execution-failed`、`Exit status: 0`、`Failure class: incomplete-response` の失敗の report を返す
+- それ以外 (Status 行が無い・複数ある・値が `pass` と `findings` のどちらでもない、`pass` なのに他の文がある、`findings` なのに Finding の見出しが無い、本文が空) は `Status: execution-failed`、`Exit status: 0`、`Failure class: incomplete-response` の失敗の report を返す
 
 ## report の形式
 

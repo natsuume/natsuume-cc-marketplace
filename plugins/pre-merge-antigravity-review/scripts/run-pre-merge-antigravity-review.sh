@@ -70,24 +70,27 @@
 #    `git merge-base --is-ancestor <baseRefOid> refs/remotes/origin/<baseRefName>` が成功すれば
 #    (PR の base commit が ref に含まれれば) 続ける。そうでなければ
 #    `git -c fetch.writeCommitGraph=false -c remote.origin.followRemoteHEAD=never fetch
-#    --no-tags --no-write-fetch-head --no-prune --recurse-submodules=no --no-auto-maintenance
-#    origin +refs/heads/<baseRefName>:refs/remotes/origin/<baseRefName>` を 1 度だけ実行して
-#    判定し直す。option は、tag の自動追従・FETCH_HEAD の書き込み・prune・submodule への再帰・
-#    fetch の後の自動メンテナンス・commit-graph の書き込み・remote の HEAD の追従を止め、
-#    書き込むのを取得した object と base の remote-tracking ref だけにするために付ける。fetch が失敗した場合と、fetch の後も満たさない
-#    場合は exit 7。
+#    --no-tags --refmap= --no-write-fetch-head --no-prune --recurse-submodules=no
+#    --no-auto-maintenance origin +refs/heads/<baseRefName>:refs/remotes/origin/<baseRefName>`
+#    を 1 度だけ実行して判定し直す。option は、tag の自動追従・設定済みの fetch の refmap に
+#    よる他の ref の更新・FETCH_HEAD の書き込み・prune・submodule への再帰・fetch の後の
+#    自動メンテナンス・commit-graph の書き込み・remote の HEAD の追従を止め、書き込むのを
+#    取得した object と base の remote-tracking ref だけにするために付ける。fetch が失敗した
+#    場合と、fetch の後も満たさない場合は exit 7。
 #    fetch は `GIT_TERMINAL_PROMPT=0` と空の標準入力で実行し、認証の入力を待たない。fetch の
 #    出力は stderr へ流さず、失敗したときだけ最初の空でない行を要約として出す
 # 10. `git status --porcelain --untracked-files=all` の出力が空でなければ exit 8 (利用者の
 #     `status.showUntrackedFiles` の設定によらず未追跡のファイルを数える)。git status が
 #     失敗したら exit 1
-# 11. `git merge-base HEAD refs/remotes/origin/<baseRefName>` で merge-base を求める。
-#     失敗したら exit 7
-# 12. `git diff --quiet --no-ext-diff --no-textconv <merge-base> HEAD --` が 0 (差分なし) なら
-#     exit 9、1 (差分あり) なら続ける。それ以外の終了コードは exit 1。14 と同じく external diff
-#     と textconv を使わず、判定と差分のファイルを同じ基準にする
+# 11. `git merge-base <head> refs/remotes/origin/<baseRefName>` で merge-base を求める。
+#     失敗したら exit 7。11〜14 の `<head>` は、8 で PR の head と照合した commit である
+#     (HEAD を名前で解決し直さない)
+# 12. `git diff --quiet --no-ext-diff --no-textconv --ignore-submodules=none <merge-base> <head> --`
+#     が 0 (差分なし) なら exit 9、1 (差分あり) なら続ける。それ以外の終了コードは exit 1。
+#     14 と同じく external diff・textconv を使わず、利用者の設定で submodule の変更を隠さず、
+#     判定と差分のファイルを同じ基準にする
 # 13. 2 つの一時ディレクトリを作る (1)
-# 14. `git -C <リポジトリのルート> diff --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ <merge-base> HEAD --`
+# 14. `git -C <リポジトリのルート> diff --no-ext-diff --no-textconv --no-color --ignore-submodules=none --src-prefix=a/ --dst-prefix=b/ <merge-base> <head> --`
 #     の出力を、agy の cwd にするディレクトリの `changes.diff` に書く (1)。12 と 14 で revision
 #     の後に `--` を置くのは、revision と同じ名前のファイルがあっても引数が曖昧にならないようにするため
 # 15. 実行前の状態として次の 4 つを記録する (1)
@@ -108,6 +111,9 @@
 #      記録用の一時ディレクトリに置き、`git read-tree HEAD` → `git update-index -q --refresh`
 #      → `git add -A` → `git write-tree` で求める。リポジトリの object ディレクトリと本物の
 #      index には書き込まない
+#    記録した HEAD が branch を指していないか、その commit が 8 で照合した commit と違えば
+#    exit 7、記録した status が空でなければ exit 8 (照合から記録までの間に別の操作で HEAD や
+#    working tree が変わった場合。agy は起動しない)
 # 16. agy の cwd にするディレクトリへサブシェルの中で `cd` して (wrapper 自身の cwd は
 #     変えない)、次を実行する。`--add-dir` は使わない。`-p` は直後の引数を値に取り、続けて
 #     別のフラグを置くとエラーになるため、`-p <prompt>` をフラグ列の最後に置く。
@@ -189,8 +195,8 @@
 # | 4 | agy-failed | agy が非 0 で終了した (agy の cwd にするディレクトリに移れなかった場合を含む) |
 # | 5 | workspace-modified | agy の実行前後で `.git` の設定・hook・info、HEAD の branch とその commit、status、working tree の内容のいずれかが変わった、または実行後の状態を記録できなかった |
 # | 6 | incomplete-response | agy の stdout が JSON 1 つでない、`.status` が "SUCCESS" でない、`.denied_actions` が空でない、または `.response` が文字列でないか空 |
-# | 7 | pr-resolution | cwd が git の work tree の外、detached HEAD、gh で PR を解決できない、PR の番号・base branch 名・head と base の commit が不正、ローカルの HEAD の commit を得られないか PR の head と違う、base branch の fetch の失敗、fetch の後も `refs/remotes/origin/<base>` を解決できないか PR の base commit を含まない、merge-base を求められない |
-# | 8 | dirty-worktree | working tree に未コミットの変更か未追跡のファイルがある |
+# | 7 | pr-resolution | cwd が git の work tree の外、detached HEAD、gh で PR を解決できない、PR の番号・base branch 名・head と base の commit が不正、ローカルの HEAD の commit を得られないか PR の head と違う、base branch の fetch の失敗、fetch の後も `refs/remotes/origin/<base>` を解決できないか PR の base commit を含まない、merge-base を求められない、実行前の記録の後に HEAD の commit が照合した commit と違う |
+# | 8 | dirty-worktree | working tree に未コミットの変更か未追跡のファイルがある (実行前の記録の後にできた場合を含む) |
 # | 9 | empty-diff | merge-base から HEAD までの差分が空 |
 #
 # agy の実行後に複数の条件が同時に成り立つ場合は、5 (workspace-modified) > 4 (agy-failed) > 6 (incomplete-response)
@@ -696,16 +702,17 @@ fi
 # --- base ---
 # PR の base commit がローカルの remote-tracking ref に含まれなければ、1 度だけ fetch して
 # 判定し直す。refspec を明示するのは、single-branch の clone などでも完全な名前の ref を
-# 更新するため。tag の自動追従・FETCH_HEAD の書き込み・prune・submodule への再帰・fetch の
-# 後の自動メンテナンス・commit-graph の書き込み・remote の HEAD の追従 (git 2.48 以降で
-# refs/remotes/origin/HEAD を作る) を止め、利用者の git 設定によらず、書き込むのを取得した
-# object と base の remote-tracking ref だけにする。
+# 更新するため。tag の自動追従・設定済みの fetch の refmap による他の ref の更新・FETCH_HEAD
+# の書き込み・prune・submodule への再帰・fetch の後の自動メンテナンス・commit-graph の
+# 書き込み・remote の HEAD の追従 (git 2.48 以降で refs/remotes/origin/HEAD を作る) を止め、
+# 利用者の git 設定によらず、書き込むのを取得した object と base の remote-tracking ref だけに
+# する。
 if ! base_commit_is_in_remote_tracking_ref; then
   fetch_status=0
   fetch_output=$(
     export GIT_TERMINAL_PROMPT=0
     run_git -c fetch.writeCommitGraph=false -c remote.origin.followRemoteHEAD=never \
-      -C "$repository_root" fetch --no-tags \
+      -C "$repository_root" fetch --no-tags --refmap= \
       --no-write-fetch-head --no-prune --recurse-submodules=no --no-auto-maintenance \
       origin "+refs/heads/${base_name}:${base_ref}" 2>&1 < /dev/null
   ) || fetch_status=$?
@@ -729,11 +736,13 @@ if [ -n "$worktree_status" ]; then
 fi
 
 # --- review の範囲 ---
-merge_base=$(run_git -C "$repository_root" merge-base HEAD "$base_ref" 2> /dev/null) ||
+# HEAD を名前で解決し直さず、PR の head と照合した commit を使う。照合の後に別の操作で HEAD が
+# 動いても、review の範囲と prompt に書く commit が食い違わないようにするため。
+merge_base=$(run_git -C "$repository_root" merge-base "$local_head" "$base_ref" 2> /dev/null) ||
   fail 7 "HEAD と ${base_ref} の merge-base を求められません"
 diff_status=0
-run_git -C "$repository_root" diff --quiet --no-ext-diff --no-textconv "$merge_base" HEAD -- \
-  > /dev/null 2>&1 || diff_status=$?
+run_git -C "$repository_root" diff --quiet --no-ext-diff --no-textconv --ignore-submodules=none \
+  "$merge_base" "$local_head" -- > /dev/null 2>&1 || diff_status=$?
 case $diff_status in
   0) fail 9 "merge-base (${merge_base}) から HEAD までの差分が空です" ;;
   1) ;;
@@ -747,13 +756,25 @@ create_private_directory_or_fail pre-merge-antigravity-review-state
 state_directory=$created_directory
 diff_file="$agy_directory/$DIFF_FILE_NAME"
 if ! run_git -C "$repository_root" diff --no-ext-diff --no-textconv --no-color \
-  --src-prefix=a/ --dst-prefix=b/ "$merge_base" HEAD -- > "$diff_file" 2> /dev/null; then
+  --ignore-submodules=none --src-prefix=a/ --dst-prefix=b/ "$merge_base" "$local_head" -- \
+  > "$diff_file" 2> /dev/null; then
   fail 1 "差分のファイルを書き出せません"
 fi
 
 # --- 実行前の記録 ---
 record_workspace_state "$state_directory/before" ||
   fail 1 "実行前の working tree の状態を記録できません"
+
+# 照合から記録までの間に別の操作で HEAD や working tree が変わっていれば、記録が review の
+# 範囲を表さないため、agy を起動しない。HEAD は、branch を指していて、その commit が照合した
+# commit のままであることを確かめる (記録の行は `branch <ref の完全な名前> <commit>`)。
+case $(cat "$state_directory/before.refs") in
+  "branch "*" ${local_head}") ;;
+  *) fail 7 "PR の head と照合した後に、HEAD の commit が変わりました。HEAD を PR の head に揃えてから起動してください" ;;
+esac
+if [ -s "$state_directory/before.status" ]; then
+  fail 8 "PR の head と照合した後に、working tree に未コミットの変更か未追跡のファイルができました。working tree をきれいにしてから起動してください"
+fi
 
 prompt="You are a read-only code reviewer. Do not run any shell commands, and do not create, edit, or delete any files: use only tools that read local files.
 
