@@ -1826,6 +1826,8 @@ class SessionRulesContractTest(unittest.TestCase):
             "使用許可を明示",
             "助言の採否を親が判断",
             "親の work tree の絶対パスに直し",
+            "symlink を解決した後も work tree の中にある",
+            "work tree の外を指す path は読ませるファイルに挙げない",
             "抜粋を証拠として request に書き",
             "秘密情報",
             "秘密情報を含みうるファイル",
