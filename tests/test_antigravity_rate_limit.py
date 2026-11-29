@@ -42,7 +42,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_NAME = "antigravity-rate-limit"
-PLUGIN_VERSION = "0.1.1"
+PLUGIN_VERSION = "0.1.2"
 PLUGIN_DESCRIPTION = "Antigravity (agy) の利用枠を取得する"
 PLUGIN_KEYWORDS = [
     "antigravity",
@@ -981,10 +981,33 @@ class SignalHandlingTest(ScriptBehaviorTestCase):
         self.assert_signal_stops_agy(SLOW_FAKE_AGY_SCRIPT, max_seconds=5)
 
     def test_agy_ignoring_term_is_killed_after_grace_period(self) -> None:
-        # TERM の転送後 5 秒より長く待っても終わらない agy は KILL で止める。
+        # TERM の転送後 5 秒待っても終わらない agy は KILL で止める。
         self.assert_signal_stops_agy(
             TERM_IGNORING_FAKE_AGY_SCRIPT, max_seconds=9, min_seconds=5
         )
+
+    def test_grace_period_does_not_depend_on_the_system_clock(self) -> None:
+        # 待つ時間を SECONDS (システムの時計から求まる) で測ると、時計が前へ飛んだときに
+        # 待ち時間が縮む。テストの中では時計を動かせないため、on_signal が SECONDS を使わず、
+        # background の sleep を timer にして待つことを確かめる。
+        text = SCRIPT.read_text(encoding="utf-8")
+        start = text.index("on_signal() {")
+        body = text[start : text.index("\n}\n", start)]
+        self.assertNotIn("SECONDS", body)
+        self.assertRegex(body, r"\n    sleep 5 [^\n]*&\n")
+
+    def test_second_signal_during_the_grace_period_does_not_nest_the_handler(
+        self,
+    ) -> None:
+        # 猶予の途中で次のシグナルを受けても handler を入れ子で実行しない。入れ子で実行すると
+        # timer (sleep 5) が 2 つ起動し、外側の timer が止められずに残る。
+        sleep_calls = self.assert_signal_stops_agy(
+            TERM_IGNORING_FAKE_AGY_SCRIPT,
+            max_seconds=9,
+            min_seconds=5,
+            second_signal_delay=1,
+        )
+        self.assertEqual(1, sleep_calls.count("5"), sleep_calls)
 
     def test_quit_stops_waiting_agy_and_removes_work_dir(self) -> None:
         self.assert_signal_stops_agy(
@@ -997,7 +1020,11 @@ class SignalHandlingTest(ScriptBehaviorTestCase):
         max_seconds: float,
         script_signal: signal.Signals = signal.SIGTERM,
         min_seconds: float = 0.0,
-    ) -> None:
+        second_signal_delay: float | None = None,
+    ) -> list[str]:
+        """script に シグナルを送り、agy の停止と後始末を確かめる。second_signal_delay を
+        渡すと、最初のシグナルからその秒数の後に同じシグナルをもう 1 度送る。script が
+        PATH から起動した sleep の引数の一覧を返す。"""
         sleep_path = shutil.which("sleep")
         self.assertIsNotNone(sleep_path)
         bin_dir = self.make_bin(with_agy=False, with_jq=True)
@@ -1006,6 +1033,15 @@ class SignalHandlingTest(ScriptBehaviorTestCase):
         slow_agy.chmod(0o755)
         pid_file = self.tmp / "agy.pid"
         pid_file.unlink(missing_ok=True)
+        # script が PATH から起動する sleep の引数を記録してから本物の sleep を実行する。
+        sleep_log = self.tmp / "sleep-calls"
+        sleep_log.unlink(missing_ok=True)
+        (bin_dir / "sleep").unlink(missing_ok=True)
+        (bin_dir / "sleep").write_text(
+            f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{sleep_log}'\nexec '{sleep_path}' \"$@\"\n",
+            encoding="utf-8",
+        )
+        (bin_dir / "sleep").chmod(0o755)
 
         env = os.environ.copy()
         env.update(
@@ -1033,11 +1069,19 @@ class SignalHandlingTest(ScriptBehaviorTestCase):
         # 後の時刻になることがあり、下限の検査で待ち時間を短く測るため。
         started = time.monotonic()
         process.send_signal(script_signal)
-        process.communicate(timeout=15)
+        if second_signal_delay is not None:
+            time.sleep(second_signal_delay)
+            process.send_signal(script_signal)
+        _, stderr = process.communicate(timeout=15)
         elapsed = time.monotonic() - started
         self.assertGreaterEqual(elapsed, min_seconds)
         self.assertLess(elapsed, max_seconds)
         self.assertNotEqual(0, process.returncode)
+        # stderr の行は、どれも script が prefix を付けて出したものである (bash の job の
+        # 通知などを混ぜない)。
+        for line in stderr.decode("utf-8").splitlines():
+            with self.subTest(stderr_line=line):
+                self.assertTrue(line.startswith("[antigravity-rate-limit] "), line)
 
         # script の終了時点で agy も終了している (zombie の回収待ちを除く)。
         deadline = time.monotonic() + 2
@@ -1053,6 +1097,9 @@ class SignalHandlingTest(ScriptBehaviorTestCase):
 
         # 一時ディレクトリが残っていない。
         self.assertEqual([], list(self.script_tmpdir.iterdir()))
+        if not sleep_log.exists():
+            return []
+        return sleep_log.read_text(encoding="utf-8").splitlines()
 
 
 class PluginStructureTest(unittest.TestCase):
