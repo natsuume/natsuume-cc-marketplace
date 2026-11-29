@@ -666,6 +666,20 @@ class RecordReviewHookTest(WorkspaceTestCase):
             f"{FEATURE_BRANCH}\t{repository.head()}\tREADME.md\n",
         )
 
+    def test_skill_name_with_a_slash_or_spaces_is_recorded(self) -> None:
+        repository = self.create_repository()
+        for skill in (f"/{REVIEW_SKILL}", f"  {REVIEW_SKILL} ", f" /{REVIEW_SKILL}"):
+            with self.subTest(skill=skill):
+                self.clear_records(repository.git_dir())
+                self.run_record_hook(
+                    skill_payload("README.md", repository.path, skill=skill),
+                    repository.path,
+                )
+                self.assertEqual(
+                    self.read_records(repository.git_dir()),
+                    [(FEATURE_BRANCH, repository.head(), "README.md")],
+                )
+
     def assert_japanese_separated_args_are_recorded(self, env: dict[str, str]) -> None:
         repository = self.create_repository()
         for args in self.JAPANESE_SEPARATED_ARGS:
@@ -947,6 +961,15 @@ class DocPathsRequiringReviewTest(WorkspaceTestCase):
         self.assertEqual(
             self.entries(self.listing(self.repository.path)), self.EXPECTED
         )
+
+    def test_file_named_like_a_revision_does_not_break_the_listing(self) -> None:
+        for name in ("HEAD", self.merge_base):
+            with self.subTest(name=name):
+                (self.repository.path / name).write_text("x\n", encoding="utf-8")
+                self.assertEqual(
+                    self.entries(self.listing(self.repository.path)), self.EXPECTED
+                )
+                (self.repository.path / name).unlink()
 
     def test_lists_repository_paths_from_a_subdirectory_with_diff_relative(
         self,

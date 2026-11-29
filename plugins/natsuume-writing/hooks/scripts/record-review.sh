@@ -19,7 +19,8 @@
 # ## 対象の入力
 #
 #   - `hook_event_name == "PostToolUse"` かつ `tool_name == "Skill"` かつ
-#     `tool_input.skill == "natsuume-writing:review"`。args は `tool_input.args` (無ければ空)
+#     `tool_input.skill` の前後の空白と先頭の `/` を除いたものが `"natsuume-writing:review"`。
+#     args は `tool_input.args` (無ければ空)
 #   - `hook_event_name == "UserPromptExpansion"` かつ
 #     `command_name == "natsuume-writing:review"`。args は `command_args` (無ければ空)
 #
@@ -55,8 +56,10 @@ REVIEW_SKILL_NAME="natsuume-writing:review"
 # 末尾に `x` を付けて取り出し、`$(...)` が args の末尾の改行を落とさないようにする。
 if ! ARGS_WITH_SENTINEL=$(printf '%s' "$INPUT" | jq -j --arg skill "$REVIEW_SKILL_NAME" '
   def text: if type == "string" then . else "" end;
+  # Skill tool は前後の空白と先頭の `/` を除いた名前で skill を解決するため、同じ形にして比べる。
+  def skill_name: text | sub("^\\s+"; "") | sub("\\s+$"; "") | ltrimstr("/");
   if .hook_event_name == "PostToolUse" and .tool_name == "Skill"
-    and (.tool_input | type) == "object" and .tool_input.skill == $skill then
+    and (.tool_input | type) == "object" and (.tool_input.skill | skill_name) == $skill then
     (.tool_input.args | text) + "x"
   elif .hook_event_name == "UserPromptExpansion" and .command_name == $skill then
     (.command_args | text) + "x"

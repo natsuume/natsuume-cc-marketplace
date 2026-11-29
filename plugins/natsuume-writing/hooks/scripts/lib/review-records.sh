@@ -65,8 +65,10 @@
 #   取る:
 #
 #     git -C <target_cwd> -c core.quotePath=false -c diff.relative=false diff --name-status -z \
-#       -M100% --diff-filter=AMRT --ignore-submodules=none <merge_base> HEAD
+#       -M100% --diff-filter=AMRT --ignore-submodules=none <merge_base> HEAD --
 #
+#   - 末尾の `--` は、work tree に revision と同じ名前のファイル (`HEAD` 等) があっても引数を
+#     revision として扱わせるため
 #   - R (内容が完全に同じ rename): rename 元もテキスト系文書なら求めない。rename 元が
 #     is_text_document_path を満たさなければ、A と同じく扱う
 #   - A: is_text_document_path を満たせば求める
@@ -276,7 +278,7 @@ doc_paths_requiring_review() {
   listing=$(_review_records_mktemp) || return 1
   if ! git -C "$target_cwd" -c core.quotePath=false -c diff.relative=false \
     diff --name-status -z -M100% --diff-filter=AMRT --ignore-submodules=none \
-    "$merge_base" HEAD >"$listing" 2>/dev/null; then
+    "$merge_base" HEAD -- >"$listing" 2>/dev/null; then
     rm -f "$listing"
     return 1
   fi
