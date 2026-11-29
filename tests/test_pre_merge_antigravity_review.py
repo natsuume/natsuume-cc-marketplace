@@ -922,6 +922,21 @@ class WrapperSuccessTest(WrapperHarness):
         )
         self.assertNotIn("Write the field values in Japanese", prompt)
 
+    def test_external_diff_is_never_run(self) -> None:
+        # 空の差分の判定と差分のファイルの書き出しのどちらでも、利用者の external diff を
+        # 起動しない。
+        marker = self.base / "external-diff-ran"
+        external = self.base / "external-diff"
+        external.write_text(
+            f"#!/bin/sh\nprintf 'ran\\n' >> '{marker}'\nexit 0\n", encoding="utf-8"
+        )
+        external.chmod(0o755)
+        self.git("config", "diff.external", str(external))
+        self.git("config", "diff.trustExitCode", "true")
+        result = self.run_wrapper()
+        self.assert_succeeded(result, "Status: pass")
+        self.assertFalse(marker.exists())
+
     def test_file_named_like_a_revision_does_not_make_the_diff_ambiguous(
         self,
     ) -> None:
@@ -1250,10 +1265,12 @@ class WrapperBaseFetchTest(WrapperHarness):
             " -c core.fsmonitor=false ",
             " -c core.splitIndex=false ",
             " -c core.hooksPath=/dev/null ",
+            " -c fetch.writeCommitGraph=false ",
             " --no-tags ",
             " --no-write-fetch-head ",
             " --no-prune ",
             " --recurse-submodules=no ",
+            " --no-auto-maintenance ",
         ):
             with self.subTest(option=option):
                 self.assertIn(option, f"{call} ")
@@ -1770,14 +1787,15 @@ class WrapperScriptStaticTest(unittest.TestCase):
             "git check-ref-format --branch",
             "git rev-parse --verify HEAD",
             "git merge-base --is-ancestor <baseRefOid> refs/remotes/origin/<baseRefName>",
-            "git fetch --no-tags --no-write-fetch-head --no-prune --recurse-submodules=no origin",
+            "git -c fetch.writeCommitGraph=false fetch --no-tags --no-write-fetch-head --no-prune",
+            "--recurse-submodules=no --no-auto-maintenance origin",
             "+refs/heads/<baseRefName>:refs/remotes/origin/<baseRefName>",
             "git status --porcelain --untracked-files=all",
             "refs/remotes/origin/<baseRefName>",
             "git rev-parse --verify -q",
             "git status --porcelain",
             "git merge-base HEAD refs/remotes/origin/<baseRefName>",
-            "git diff --quiet <merge-base> HEAD --",
+            "git diff --quiet --no-ext-diff --no-textconv <merge-base> HEAD --",
             "diff " + " ".join(DIFF_OPTIONS) + " <merge-base> HEAD --",
             "--mode plan --output-format json",
             "--print-timeout 25m -p <prompt>",

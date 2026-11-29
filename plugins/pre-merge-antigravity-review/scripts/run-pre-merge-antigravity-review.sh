@@ -69,11 +69,13 @@
 #    `git rev-parse --verify -q` で解決でき、かつ
 #    `git merge-base --is-ancestor <baseRefOid> refs/remotes/origin/<baseRefName>` が成功すれば
 #    (PR の base commit が ref に含まれれば) 続ける。そうでなければ
-#    `git fetch --no-tags --no-write-fetch-head --no-prune --recurse-submodules=no origin
+#    `git -c fetch.writeCommitGraph=false fetch --no-tags --no-write-fetch-head --no-prune
+#    --recurse-submodules=no --no-auto-maintenance origin
 #    +refs/heads/<baseRefName>:refs/remotes/origin/<baseRefName>` を 1 度だけ実行して判定し直す。
-#    option は、tag の自動追従・FETCH_HEAD の書き込み・prune・submodule への再帰を止め、
-#    書き込むのを base の remote-tracking ref だけにするために付ける。fetch が失敗した場合と、
-#    fetch の後も満たさない場合は exit 7。
+#    option は、tag の自動追従・FETCH_HEAD の書き込み・prune・submodule への再帰・fetch の後の
+#    自動メンテナンス・commit-graph の書き込みを止め、書き込むのを取得した object と base の
+#    remote-tracking ref だけにするために付ける。fetch が失敗した場合と、fetch の後も満たさない
+#    場合は exit 7。
 #    fetch は `GIT_TERMINAL_PROMPT=0` と空の標準入力で実行し、認証の入力を待たない。fetch の
 #    出力は stderr へ流さず、失敗したときだけ最初の空でない行を要約として出す
 # 10. `git status --porcelain --untracked-files=all` の出力が空でなければ exit 8 (利用者の
@@ -81,8 +83,9 @@
 #     失敗したら exit 1
 # 11. `git merge-base HEAD refs/remotes/origin/<baseRefName>` で merge-base を求める。
 #     失敗したら exit 7
-# 12. `git diff --quiet <merge-base> HEAD --` が 0 (差分なし) なら exit 9、1 (差分あり) なら
-#     続ける。それ以外の終了コードは exit 1
+# 12. `git diff --quiet --no-ext-diff --no-textconv <merge-base> HEAD --` が 0 (差分なし) なら
+#     exit 9、1 (差分あり) なら続ける。それ以外の終了コードは exit 1。14 と同じく external diff
+#     と textconv を使わず、判定と差分のファイルを同じ基準にする
 # 13. 2 つの一時ディレクトリを作る (1)
 # 14. `git -C <リポジトリのルート> diff --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ <merge-base> HEAD --`
 #     の出力を、agy の cwd にするディレクトリの `changes.diff` に書く (1)。12 と 14 で revision
@@ -693,14 +696,16 @@ fi
 # --- base ---
 # PR の base commit がローカルの remote-tracking ref に含まれなければ、1 度だけ fetch して
 # 判定し直す。refspec を明示するのは、single-branch の clone などでも完全な名前の ref を
-# 更新するため。tag の自動追従・FETCH_HEAD の書き込み・prune・submodule への再帰を止め、
-# 利用者の git 設定によらず、書き込むのを base の remote-tracking ref だけにする。
+# 更新するため。tag の自動追従・FETCH_HEAD の書き込み・prune・submodule への再帰・fetch の
+# 後の自動メンテナンス・commit-graph の書き込みを止め、利用者の git 設定によらず、書き込むのを
+# 取得した object と base の remote-tracking ref だけにする。
 if ! base_commit_is_in_remote_tracking_ref; then
   fetch_status=0
   fetch_output=$(
     export GIT_TERMINAL_PROMPT=0
-    run_git -C "$repository_root" fetch --no-tags --no-write-fetch-head --no-prune \
-      --recurse-submodules=no origin "+refs/heads/${base_name}:${base_ref}" 2>&1 < /dev/null
+    run_git -c fetch.writeCommitGraph=false -C "$repository_root" fetch --no-tags \
+      --no-write-fetch-head --no-prune --recurse-submodules=no --no-auto-maintenance \
+      origin "+refs/heads/${base_name}:${base_ref}" 2>&1 < /dev/null
   ) || fetch_status=$?
   if [ "$fetch_status" -ne 0 ]; then
     fetch_error=$(printf '%s\n' "$fetch_output" | first_line_summary)
@@ -725,7 +730,8 @@ fi
 merge_base=$(run_git -C "$repository_root" merge-base HEAD "$base_ref" 2> /dev/null) ||
   fail 7 "HEAD と ${base_ref} の merge-base を求められません"
 diff_status=0
-run_git -C "$repository_root" diff --quiet "$merge_base" HEAD -- > /dev/null 2>&1 || diff_status=$?
+run_git -C "$repository_root" diff --quiet --no-ext-diff --no-textconv "$merge_base" HEAD -- \
+  > /dev/null 2>&1 || diff_status=$?
 case $diff_status in
   0) fail 9 "merge-base (${merge_base}) から HEAD までの差分が空です" ;;
   1) ;;

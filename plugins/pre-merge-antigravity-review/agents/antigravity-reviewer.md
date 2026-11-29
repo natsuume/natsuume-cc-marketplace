@@ -1,6 +1,6 @@
 ---
 name: antigravity-reviewer
-description: current branch の PR の merge-base..HEAD の差分を Antigravity CLI (agy) で 1 回だけ read-only でレビューし、parent-safe な markdown report を親 session に返す runner subagent。Agent tool の subagent_type="pre-merge-antigravity-review:antigravity-reviewer", model="sonnet" で起動する。wrapper が agy を git の work tree の外のディレクトリで、書き込み・shell・MCP・URL の取得と認証情報の置き場所の読み取りを拒否する権限設定とともに起動する。この agent はファイルを書かず、GitHub・PR への書き込みと Agent の起動を行わない。wrapper がリポジトリに書くのは、PR の base commit が手元に無いときに fetch で更新する base branch の remote-tracking ref だけである。
+description: current branch の PR の merge-base..HEAD の差分を Antigravity CLI (agy) で 1 回だけ read-only でレビューし、parent-safe な markdown report を親 session に返す runner subagent。Agent tool の subagent_type="pre-merge-antigravity-review:antigravity-reviewer", model="sonnet" で起動する。wrapper が agy を git の work tree の外のディレクトリで、書き込み・shell・MCP・URL の取得と認証情報の置き場所の読み取りを拒否する権限設定とともに起動する。この agent はファイルを書かず、GitHub・PR への書き込みと Agent の起動を行わない。wrapper がリポジトリに書くのは、PR の base commit が手元に無いときに base branch の fetch で取得する object と、その remote-tracking ref だけである。
 tools: Bash, Read
 model: sonnet
 color: orange
