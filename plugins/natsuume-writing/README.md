@@ -104,7 +104,7 @@ push gate は fail-closed です。次の場合は、文書の変更の有無に
 
 ### deny されたとき
 
-deny の理由に、記録の無い文書の絶対 path と、実行する形 `/natsuume-writing:review <絶対 path>` が表示されます。この形で review を実行し、指摘を反映してから、もう一度 `git push` を実行してください。Skill tool で起動するときは、args に同じ path を書きます。
+deny の理由に、記録の無い文書の絶対 path と、実行する形 `/natsuume-writing:review <絶対 path>` が表示されます。この形で review を実行し、指摘を反映してから、もう一度 `git push` を実行してください。Skill tool で起動するときは、args に同じ path を書きます。作業ディレクトリが push 先の work tree の外 (別の worktree や別の repo) にあると記録が付かないため、先に push 先の work tree に `cd` してから review します。deny の理由にも、移る先の directory が表示されます。
 
 ## 既知の制約
 

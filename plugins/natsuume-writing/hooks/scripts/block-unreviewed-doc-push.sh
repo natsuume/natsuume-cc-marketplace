@@ -416,6 +416,8 @@ ${DOCUMENT_LIST}
 
 Skill tool で起動するときは、args に上記の path を書いてください。args に path が無いと記録が付きません。
 
+記録が付くのは、Claude Code の作業ディレクトリが属する work tree の中の文書だけです。作業ディレクトリが ${TOPLEVEL} の work tree の外 (別の worktree や別の repo) にあるときは、先に \`cd ${TOPLEVEL}\` で作業ディレクトリを移してから review を実行してください。
+
 記録は branch ごとに付きます。default branch (${BASE}) の上で付けた記録は、記録したときの HEAD が上記の merge-base と一致する場合だけ数えます。版数 (X.Y.Z の形の数字) だけを変えた文書と、内容を変えずに rename した文書は、review の対象外です。
 EOF
 )

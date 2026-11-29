@@ -1307,7 +1307,9 @@ class PushGateDocumentSelectionTest(WorkspaceTestCase):
         self.assertIn(DEFAULT_BRANCH, reason)
         self.assertIn(f"{REVIEW_COMMAND} {repository.absolute(NEW_DOCUMENT)}", reason)
         self.assertNotIn(f"{target}/{NEW_DOCUMENT}", reason)
-        for keyword in ("Skill", "args", "版数", "rename"):
+        toplevel = repository.git("rev-parse", "--show-toplevel").strip()
+        self.assertIn(f"cd {toplevel}", reason)
+        for keyword in ("Skill", "args", "版数", "rename", "作業ディレクトリ"):
             with self.subTest(keyword=keyword):
                 self.assertIn(keyword, reason)
 
