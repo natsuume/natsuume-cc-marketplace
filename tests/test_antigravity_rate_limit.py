@@ -42,7 +42,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_NAME = "antigravity-rate-limit"
-PLUGIN_VERSION = "0.1.0"
+PLUGIN_VERSION = "0.1.1"
 PLUGIN_DESCRIPTION = "Antigravity (agy) の利用枠を取得する"
 PLUGIN_KEYWORDS = [
     "antigravity",
@@ -981,8 +981,10 @@ class SignalHandlingTest(ScriptBehaviorTestCase):
         self.assert_signal_stops_agy(SLOW_FAKE_AGY_SCRIPT, max_seconds=5)
 
     def test_agy_ignoring_term_is_killed_after_grace_period(self) -> None:
-        # TERM の転送後 5 秒待っても終わらない agy は KILL で止める。
-        self.assert_signal_stops_agy(TERM_IGNORING_FAKE_AGY_SCRIPT, max_seconds=9)
+        # TERM の転送後 5 秒より長く待っても終わらない agy は KILL で止める。
+        self.assert_signal_stops_agy(
+            TERM_IGNORING_FAKE_AGY_SCRIPT, max_seconds=9, min_seconds=5
+        )
 
     def test_quit_stops_waiting_agy_and_removes_work_dir(self) -> None:
         self.assert_signal_stops_agy(
@@ -994,6 +996,7 @@ class SignalHandlingTest(ScriptBehaviorTestCase):
         fake_agy_script: str,
         max_seconds: float,
         script_signal: signal.Signals = signal.SIGTERM,
+        min_seconds: float = 0.0,
     ) -> None:
         sleep_path = shutil.which("sleep")
         self.assertIsNotNone(sleep_path)
@@ -1026,10 +1029,14 @@ class SignalHandlingTest(ScriptBehaviorTestCase):
         agy_pid = int(pid_file.read_text(encoding="utf-8").strip())
 
         # script のプロセスだけにシグナルを送る (agy には直接送らない)。
-        process.send_signal(script_signal)
+        # 時刻はシグナルを送る前に取る。送った後に取ると、script がシグナルを処理した
+        # 後の時刻になることがあり、下限の検査で待ち時間を短く測るため。
         started = time.monotonic()
+        process.send_signal(script_signal)
         process.communicate(timeout=15)
-        self.assertLess(time.monotonic() - started, max_seconds)
+        elapsed = time.monotonic() - started
+        self.assertGreaterEqual(elapsed, min_seconds)
+        self.assertLess(elapsed, max_seconds)
         self.assertNotEqual(0, process.returncode)
 
         # script の終了時点で agy も終了している (zombie の回収待ちを除く)。
