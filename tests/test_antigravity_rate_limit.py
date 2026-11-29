@@ -42,7 +42,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_NAME = "antigravity-rate-limit"
-PLUGIN_VERSION = "0.1.1"
+PLUGIN_VERSION = "0.1.2"
 PLUGIN_DESCRIPTION = "Antigravity (agy) の利用枠を取得する"
 PLUGIN_KEYWORDS = [
     "antigravity",
@@ -981,10 +981,20 @@ class SignalHandlingTest(ScriptBehaviorTestCase):
         self.assert_signal_stops_agy(SLOW_FAKE_AGY_SCRIPT, max_seconds=5)
 
     def test_agy_ignoring_term_is_killed_after_grace_period(self) -> None:
-        # TERM の転送後 5 秒より長く待っても終わらない agy は KILL で止める。
+        # TERM の転送後 5 秒待っても終わらない agy は KILL で止める。
         self.assert_signal_stops_agy(
             TERM_IGNORING_FAKE_AGY_SCRIPT, max_seconds=9, min_seconds=5
         )
+
+    def test_grace_period_does_not_depend_on_the_system_clock(self) -> None:
+        # 待つ時間を SECONDS (システムの時計から求まる) で測ると、時計が前へ飛んだときに
+        # 待ち時間が縮む。テストの中では時計を動かせないため、on_signal が SECONDS を使わず、
+        # background の sleep を timer にして待つことを確かめる。
+        text = SCRIPT.read_text(encoding="utf-8")
+        start = text.index("on_signal() {")
+        body = text[start : text.index("\n}\n", start)]
+        self.assertNotIn("SECONDS", body)
+        self.assertIn("sleep 5 &", body)
 
     def test_quit_stops_waiting_agy_and_removes_work_dir(self) -> None:
         self.assert_signal_stops_agy(
