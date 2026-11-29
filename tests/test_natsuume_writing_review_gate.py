@@ -1267,6 +1267,36 @@ class PushGateCommandTest(WorkspaceTestCase):
                 reason = self.deny_reason(self.run_gate(command, repository.path))
                 self.assertIn(DENY_HEADLINE, reason)
 
+    def test_head_moving_command_before_the_push_is_denied(self) -> None:
+        repository = self.create_cloned_repository()
+        repository.write("tool.py", "print('changed')\n")
+        repository.commit_all("change code")
+        self.assert_allowed(self.run_gate(PLAIN_PUSH, repository.path))
+        commands = (
+            f"git add docs/new.md && git commit -m add && {PLAIN_PUSH}",
+            f"git switch other; {PLAIN_PUSH}",
+            f"git -C . merge other && {PLAIN_PUSH}",
+            f"git commit --amend --no-edit && cd . && {PLAIN_PUSH}",
+        )
+        for command in commands:
+            with self.subTest(command=command):
+                reason = self.deny_reason(self.run_gate(command, repository.path))
+                self.assertIn(DENY_HEADLINE, reason)
+                self.assertIn("HEAD", reason)
+
+    def test_other_commands_around_the_push_are_allowed(self) -> None:
+        repository = self.create_cloned_repository()
+        repository.write("tool.py", "print('changed')\n")
+        repository.commit_all("change code")
+        commands = (
+            f"git status && {PLAIN_PUSH}",
+            f"git fetch origin && {PLAIN_PUSH}",
+            f"{PLAIN_PUSH} && git switch {DEFAULT_BRANCH}",
+        )
+        for command in commands:
+            with self.subTest(command=command):
+                self.assert_allowed(self.run_gate(command, repository.path))
+
 
 class PushGateFailClosedTest(WorkspaceTestCase):
     """push gate: 判定できない状態は deny に倒す。"""

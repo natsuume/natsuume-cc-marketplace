@@ -139,6 +139,9 @@ done < <(split_command "$COMMAND")
 PUSH_SEGMENT=""
 PUSH_SEGMENT_COUNT=0
 PUSH_SEGMENT_INDEX=-1
+# HEAD や現在の branch を動かしうる git の subcommand を持つ最初の segment の index。gate は Bash の
+# 呼び出しを実行する前の HEAD で判定するため、push より前でこれらを実行する形は判定できない。
+HEAD_MOVING_SEGMENT_INDEX=-1
 _psidx=0
 for line in "${SEGMENTS[@]}"; do
   declare -a _toks
@@ -166,6 +169,11 @@ for line in "${SEGMENTS[@]}"; do
             if [ -z "$PUSH_SEGMENT" ]; then
               PUSH_SEGMENT="$line"
               PUSH_SEGMENT_INDEX=$_psidx
+            fi
+            break ;;
+          commit|merge|rebase|reset|switch|checkout|cherry-pick|revert|am|pull|update-ref|symbolic-ref)
+            if [ "$HEAD_MOVING_SEGMENT_INDEX" -lt 0 ]; then
+              HEAD_MOVING_SEGMENT_INDEX=$_psidx
             fi
             break ;;
           *) break ;;
@@ -201,6 +209,19 @@ for tok in "${PUSH_TOKENS[@]}"; do
     -h|--help|--dry-run|-n) exit 0 ;;
   esac
 done
+
+if [ "$HEAD_MOVING_SEGMENT_INDEX" -ge 0 ] && [ "$HEAD_MOVING_SEGMENT_INDEX" -lt "$PUSH_SEGMENT_INDEX" ]; then
+  REASON=$(cat <<'EOF'
+プッシュをブロックしました。同一 Bash 呼び出しの中で、`git push` より前に HEAD や branch を動かす git コマンド (commit / merge / rebase / reset / switch / checkout / cherry-pick / revert / am / pull 等) を実行しています。
+
+natsuume-writing の push gate は Bash 呼び出しを実行する前の HEAD で文書の review の記録を確かめるため、この形では push される内容を検査できません。
+
+HEAD を動かすコマンドと `git push` は、別々の Bash 呼び出しに分けて実行してください。
+EOF
+)
+  deny "$REASON"
+  exit 0
+fi
 
 # push の token を走査し、remote と refspec を分ける。
 REFSPECS=()
