@@ -2,11 +2,11 @@
 
 Antigravity CLI (`agy`) を read-only の助言役 (advisor) として相談するプラグインです。`/antigravity-advisor:consult` skill が self-contained な相談 request を組み立て、`antigravity-advisor-runner` subagent が wrapper script を通じて agy を 1 回起動し、助言を親セッションへ返します。
 
-hook は持ちません。SessionStart での規律の常時注入も行わず、相談は skill を呼び出したときだけ行います。
+いつ相談するかは、SessionStart hook と SubagentStart hook が注入する規律で指示します。
 
 ## バージョン
 
-v0.1.0
+v0.2.0
 
 ## インストール
 
@@ -23,6 +23,30 @@ claude plugin install antigravity-advisor@natsuume-plugins
 - Linux (WSL2 含む) / macOS
 
 ## 動作
+
+### 規律の注入 (hooks)
+
+`hooks/hooks.json` は matcher を付けずに次の 2 つを登録します。SessionStart の script は source と permission_mode で、SubagentStart の script は agent_type で注入する内容を変えません。
+
+| イベント | script | 注入する本文 |
+|---|---|---|
+| SessionStart | `hooks/scripts/inject-antigravity-rules.sh` | `hooks/prompts/antigravity-rules.md` |
+| SubagentStart | `hooks/scripts/inject-antigravity-rules-subagent.sh` | `hooks/prompts/antigravity-rules-subagent.md` |
+
+script は本文の全文を `hookSpecificOutput.additionalContext` に入れた JSON を stdout に出します。jq が無い、本文のファイルが読めない・空、または jq が失敗した場合は、何も出さずに exit 0 で終わります。
+
+メインセッション向けの規律は次の 4 つです。
+
+| rule ID | 内容 |
+|---|---|
+| `antigravity-timing` | 実質的な作業の前・完了を宣言する前・行き詰まったとき・方針転換を検討するときに `/antigravity-advisor:consult` による相談を検討する。次の一手が直前のツール結果から一意に決まる場面では相談しない |
+| `antigravity-weight` | 助言をフラットに扱い、採否と理由を作業報告に明示する。自分で判断できない衝突は、self-contained な再相談を同じ論点につき 1 回だけ行う |
+| `antigravity-boundary` | 設計・仕様の決定をユーザーに委ね、コード差分の finding には使わない。subagent に相談させるときは使用許可を明示し、request に秘密情報を書かない。Antigravity が使えないときは相談なしで続け、理由を作業報告に含める |
+| `antigravity-runner` | 相談では runner を `model: "sonnet"` で起動し、メインセッションから wrapper や agy を直接実行しない。report を受け取るまで完了扱いにせず、classifier に起動を拒否されたらユーザーの許可を得てから再起動する |
+
+subagent 向けの規律は、委任指示が antigravity-advisor の使用を明示的に許可した場合だけ相談すると定めます。通常の subagent は agy・wrapper・runner を起動せず、相談 request を最終報告で親へ返します。`antigravity-advisor:antigravity-advisor-runner` は agent 本文の手順に従います。
+
+本文の長さの上限は、メインセッション向けが cross-model-advisor の注入本文と同じ 8,000 文字 (UTF-16 code unit)、subagent を起動するたびに注入される subagent 向けが 2,000 文字で、テストで検査します。
 
 ### consult skill (`/antigravity-advisor:consult`)
 
@@ -176,16 +200,22 @@ wrapper が実行する git コマンドにはすべて `GIT_OPTIONAL_LOCKS=0` �
 - agy の応答は `--print-timeout 25m` で 25 分に制限される。runner の Bash の timeout は 30 分
 - Bash tool が wrapper の実行を background へ移した場合、runner は結果を回収せず `Status: execution-failed` を返す。このとき agy はまだ実行中の可能性がある
 - wrapper は agy の JSON 出力の形式 (`status` / `response` / `denied_actions`) と、`-p` を最後に置く引数の制約を前提にする。この前提は agy 1.5.18 (2026-11-27、WSL2) で確認した。macOS での実 agy の動作は未確認
+- 注入する規律が相談を検討する 4 つの岐路は、cross-model-advisor の規律が指す岐路と同じである。Anthropic が advisor tool 向けに示すコーディング用の推奨システムプロンプトと、Claude Code のシステムプロンプトにある組み込みの advisor tool の指示も、同じ 4 つの岐路を挙げる (2026-11-30 に確認)。同じ岐路でどれに相談するかは、この規律では定めない
 
 ## ファイル構成
 
 | ファイル | 役割 |
 |---|---|
 | `.claude-plugin/plugin.json` | plugin の manifest |
+| `hooks/hooks.json` | SessionStart と SubagentStart に注入 script を登録する |
+| `hooks/scripts/inject-antigravity-rules.sh` | main session 向けの規律を注入する |
+| `hooks/scripts/inject-antigravity-rules-subagent.sh` | subagent 向けの規律を注入する |
+| `hooks/prompts/antigravity-rules.md` | main session 向けの規律の本文 |
+| `hooks/prompts/antigravity-rules-subagent.md` | subagent 向けの規律の本文 |
 | `skills/consult/SKILL.md` | 相談 request の組み立て、runner の起動、助言の扱い、失敗時の対応 |
 | `agents/antigravity-advisor-runner.md` | request を session scratchpad のファイルに書いて wrapper を 1 回起動し、report を返す runner |
 | `scripts/run-antigravity-advisor.sh` | agy を git の work tree の外の空のディレクトリと権限設定で起動し、応答と working tree の変化を検査して助言の本文を返す wrapper |
 
 ## キーワード
 
-`antigravity` `agy` `advisor` `second-opinion` `skill` `gemini`
+`antigravity` `agy` `advisor` `second-opinion` `hook` `skill` `gemini`

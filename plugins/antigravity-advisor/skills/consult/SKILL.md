@@ -1,6 +1,6 @@
 ---
 name: consult
-description: Antigravity CLI (agy) を read-only の advisor として相談し、方針にコミットする前・行き詰まったとき・方針転換を検討するときに plan / course-correction の助言を受け取る。「Antigravity に相談」「agy に相談」「Antigravity でセカンドオピニオン」依頼で使う
+description: Antigravity CLI (agy) を read-only の advisor として相談し、実質的な作業前・完了宣言前・行き詰まり・方針転換で plan / course-correction の助言を受け取る。「Antigravity に相談」「agy に相談」「Antigravity でセカンドオピニオン」依頼でも使う
 ---
 
 # /antigravity-advisor:consult — Antigravity への相談

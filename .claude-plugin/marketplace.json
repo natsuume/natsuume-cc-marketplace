@@ -101,8 +101,8 @@
       "name": "antigravity-advisor",
       "source": "./plugins/antigravity-advisor",
       "description": "Antigravity (agy) へ read-only で相談する",
-      "version": "0.1.0",
-      "keywords": ["antigravity", "agy", "advisor", "second-opinion", "skill", "gemini"]
+      "version": "0.2.0",
+      "keywords": ["antigravity", "agy", "advisor", "second-opinion", "hook", "skill", "gemini"]
     },
     {
       "name": "pre-merge-antigravity-review",

@@ -11,4 +11,24 @@
 #   - Linux (WSL2) / macOS (bash 3.2 環境の /bin/sh) の両方で動作すること
 #   - agent_type による条件分岐を持たない (全 subagent に同じ内容を注入する)
 
-exit 0
+if ! command -v jq >/dev/null 2>&1; then
+  exit 0
+fi
+
+# prompt ファイルは hooks/scripts/../prompts/ にある。
+PROMPTS_DIR=$(cd "$(dirname "$0")/../prompts" 2>/dev/null && pwd)
+
+# 注入本文を読む。読めない・空の場合は、欠けた注入で誤誘導しないよう何も出さずに終わる。
+CONTEXT=$(cat "$PROMPTS_DIR/antigravity-rules-subagent.md" 2>/dev/null)
+
+if [ -z "$CONTEXT" ]; then
+  exit 0
+fi
+
+# jq が失敗しても「exit は常に 0」の契約を守る。
+jq -n --arg ctx "$CONTEXT" '{
+  hookSpecificOutput: {
+    hookEventName: "SubagentStart",
+    additionalContext: $ctx
+  }
+}' || exit 0
