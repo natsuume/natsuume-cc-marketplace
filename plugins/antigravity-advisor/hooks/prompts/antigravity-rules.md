@@ -55,11 +55,11 @@
 
 **なぜ**: wrapper は agy を git の work tree の外の空のディレクトリで起動し、書き込み・shell・MCP・URL の取得と認証情報の置き場所の読み取りを拒否する権限設定を渡し、実行前後の working tree の変化を検査する。agy を直接起動するとこの保護が外れる。また、相談には数分から数十分かかり、その出力を main session の context に入れると判断に使える context が減る。
 
-**指示**: 相談では `antigravity-advisor:antigravity-advisor-runner` を Agent tool で `model: "sonnet"` を明示して起動し、組み立てた request の全文を prompt として渡す。main session から wrapper (`run-antigravity-advisor.sh`) や agy を Bash で直接実行しない。
+**指示**: 相談では `antigravity-advisor:antigravity-advisor-runner` を Agent tool で `model: "sonnet"` を明示して起動し、組み立てた request の全文を prompt として渡す。main session から、相談のために wrapper (`run-antigravity-advisor.sh`) や agy を Bash で直接実行しない。
 
 - 起動 mode は Claude Code が決めるため、Agent call で起動 mode を指定しない
 - runner の report は completion notification (auto mode では SubagentHandback、それ以外では SubagentStop) で後続の turn に届く。main session は通知を受け取ってから report を処理する
 - runner の report が返るまでタスクを完了扱いにしない (「起動した」とだけユーザへ報告して打ち切らない)
 - runner の起動が classifier に拒否された場合は、同じ起動を繰り返さず、`AskUserQuestion` でユーザの許可を得てから再起動する
 
-**境界**: runner は wrapper を 1 回だけ実行し、失敗しても再実行しない。`Status: execution-failed` を受け取った後に同じ相談を再実行するかは、`Failure class` が示す原因を解消できたかで判断する。
+**境界**: 相談以外で agy を使う経路 (antigravity-rate-limit の利用枠の取得、pre-merge-antigravity-review のレビューなど) は、この規律の対象外とする。runner は wrapper を 1 回だけ実行し、失敗しても再実行しない。`Status: execution-failed` を受け取った後に同じ相談を再実行するかは、`Failure class` が示す原因を解消できたかで判断する。

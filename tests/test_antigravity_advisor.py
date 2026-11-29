@@ -1789,7 +1789,9 @@ class SessionRulesContractTest(unittest.TestCase):
             "SubagentStop",
             "完了扱いにしない",
             "AskUserQuestion",
+            "相談のために wrapper",
             "Bash で直接実行しない",
+            "相談以外で agy を使う経路",
         ):
             with self.subTest(literal=literal):
                 self.assertIn(literal, section)
