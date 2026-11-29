@@ -1883,6 +1883,7 @@ class SubagentRulesContractTest(unittest.TestCase):
         line = self.bullet("実行")
         self.assertIn("リポジトリのルートからの相対 path", line)
         self.assertNotIn("絶対パスで示す", line)
+        self.assertIn("必要な内容の抜粋を request に書く", line)
 
     def test_the_parent_decides_on_advice_unless_it_resumes_the_subagent(
         self,
