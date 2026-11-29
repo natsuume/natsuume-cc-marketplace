@@ -105,6 +105,13 @@
       "keywords": ["antigravity", "agy", "advisor", "second-opinion", "skill", "gemini"]
     },
     {
+      "name": "pre-merge-antigravity-review",
+      "source": "./plugins/pre-merge-antigravity-review",
+      "description": "merge 前に Antigravity (agy) で PR の差分を read-only でレビューする",
+      "version": "0.1.0",
+      "keywords": ["antigravity", "agy", "review", "pre-merge", "gemini"]
+    },
+    {
       "name": "rate-limit",
       "source": "./plugins/rate-limit",
       "description": "Claude / Codex の rate limit を取得する",
