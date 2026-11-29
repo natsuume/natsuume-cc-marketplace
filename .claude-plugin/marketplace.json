@@ -115,7 +115,7 @@
       "name": "antigravity-rate-limit",
       "source": "./plugins/antigravity-rate-limit",
       "description": "Antigravity (agy) の利用枠を取得する",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "keywords": ["antigravity", "agy", "rate-limit", "usage-limit", "quota", "skill"]
     },
     {

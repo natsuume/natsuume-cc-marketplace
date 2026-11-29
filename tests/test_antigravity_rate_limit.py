@@ -42,7 +42,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_NAME = "antigravity-rate-limit"
-PLUGIN_VERSION = "0.1.0"
+PLUGIN_VERSION = "0.1.1"
 PLUGIN_DESCRIPTION = "Antigravity (agy) の利用枠を取得する"
 PLUGIN_KEYWORDS = [
     "antigravity",
