@@ -243,8 +243,13 @@ on_signal() {
     while kill -0 "$pid" 2>/dev/null && kill -0 "$timer" 2>/dev/null; do
       sleep 0.1
     done
-    kill -KILL "$pid" 2>/dev/null
-    kill -KILL "$timer" 2>/dev/null
+    # KILL した job を回収するときに bash が出す job の通知 (`Killed ...`) は、bash 自身の
+    # stderr に出るため、回収までをまとめて /dev/null へ向ける。
+    {
+      kill -KILL "$pid"
+      kill -KILL "$timer"
+      wait "$pid" "$timer"
+    } 2>/dev/null
   fi
   exit 1
 }

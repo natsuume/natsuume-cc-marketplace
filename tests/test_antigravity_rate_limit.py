@@ -1072,11 +1072,16 @@ class SignalHandlingTest(ScriptBehaviorTestCase):
         if second_signal_delay is not None:
             time.sleep(second_signal_delay)
             process.send_signal(script_signal)
-        process.communicate(timeout=15)
+        _, stderr = process.communicate(timeout=15)
         elapsed = time.monotonic() - started
         self.assertGreaterEqual(elapsed, min_seconds)
         self.assertLess(elapsed, max_seconds)
         self.assertNotEqual(0, process.returncode)
+        # stderr の行は、どれも script が prefix を付けて出したものである (bash の job の
+        # 通知などを混ぜない)。
+        for line in stderr.decode("utf-8").splitlines():
+            with self.subTest(stderr_line=line):
+                self.assertTrue(line.startswith("[antigravity-rate-limit] "), line)
 
         # script の終了時点で agy も終了している (zombie の回収待ちを除く)。
         deadline = time.monotonic() + 2
