@@ -33,10 +33,10 @@
 #      起動するため)
 #   3. 相対 path の基準を入力の `cwd` (無ければ `$PWD`) にする
 #   4. extract_review_paths <基準> <args> で、args から既存ファイルの path を取り出す
-#   5. 取り出した各 path を record_review_path で記録する。repo の外のファイル・detached HEAD・
-#      TAB か LF を含む path は record_review_path が記録しない。記録はそのファイルが属する
-#      work tree の git-dir に書くため、入力の `cwd` と別の work tree (linked worktree 等) の
-#      ファイルは、そちらの git-dir にそちらの branch で記録される
+#   5. 取り出した各 path を record_review_path <基準> <path> で記録する。記録するのは入力の
+#      `cwd` の work tree の中のファイルだけで、記録はその work tree の git-dir に書く。work tree
+#      の外のファイル・work tree の中の別の repo (入れ子の repo・linked worktree) のファイル・
+#      detached HEAD・TAB か LF を含む path は記録しない。git は cwd の work tree でだけ実行する
 
 INPUT=$(cat)
 
@@ -78,7 +78,7 @@ source "$SCRIPT_DIR/lib/review-records.sh" 2>/dev/null || exit 0
 
 while IFS= read -r REVIEWED_FILE; do
   [ -n "$REVIEWED_FILE" ] || continue
-  record_review_path "$REVIEWED_FILE"
+  record_review_path "$BASE_DIR" "$REVIEWED_FILE"
 done < <(extract_review_paths "$BASE_DIR" "$ARGS")
 
 exit 0

@@ -347,7 +347,7 @@ UI (フロントエンド) 実装時の規律を配送するプラグインで�
 | Hook 名 | イベント | 説明 |
 |---------|---------|------|
 | `inject-core` | SessionStart | `rules/core-summary.md` と `rules/` の絶対パス (`(参照パス)` 行) を `additionalContext` として常時注入する |
-| `record-review` | PostToolUse (`Skill`) / UserPromptExpansion | `/natsuume-writing:review` を起動したとき、引数に書かれた既存の文書ファイルの path を、そのファイルの work tree の git-dir に branch ごとに記録する |
+| `record-review` | PostToolUse (`Skill`) / UserPromptExpansion | `/natsuume-writing:review` を起動したとき、引数に書かれた既存の文書ファイルのうち作業ディレクトリの work tree の中にあるものの path を、その work tree の git-dir に branch ごとに記録する |
 | `block-unreviewed-doc-push` | PreToolUse (`Bash`) | `git push` のとき、branch で追加・変更したテキスト系文書のうち review の記録が無いものがあれば deny し、`/natsuume-writing:review <path...>` を案内する |
 
 #### Skills

@@ -199,8 +199,8 @@ EXPECTED_DESCRIPTION_DIGESTS: dict[str, tuple[int, str] | None] = {
         "8e55e12971027e180cddba7a861d505310ef4bf37c7753926cdfa232cac0d02a",
     ),
     "natsuume-writing": (
-        636,
-        "3d0ff64792e101f89869c74355d1eb1178b125d5d243343d8d93f8d4bf269e1d",
+        655,
+        "98fda1f0262460a801fcf82bc517b1141123654238dab065df30d1a76845f9a4",
     ),
     "pre-merge-cross-review": None,
     "pre-push-codex-review": (

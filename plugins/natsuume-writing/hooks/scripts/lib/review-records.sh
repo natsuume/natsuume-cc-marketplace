@@ -41,16 +41,20 @@
 #     UTF-8 の locale で文字単位に走査したときと同じ開始位置になり、呼び出し側の locale に
 #     依らず同じバイト列を出す
 #
-# record_review_path <解決済みの file path>
-#   file が属する work tree の記録ファイルに 1 行を追記する。終了コードは 0 (記録しない場合も
-#   0。呼び出し側の hook は fail-open)。dir = dirname、base = basename として:
-#   - `git -C <dir> rev-parse --is-inside-work-tree` が `true` でなければ記録しない (repo の外・
-#     .git の中)
-#   - repo 相対 path = `git -C <dir> rev-parse --show-prefix` + base。git-dir =
-#     `git -C <dir> rev-parse --absolute-git-dir`
-#   - branch = `git -C <dir> symbolic-ref --short -q HEAD`。取れなければ (detached HEAD)
+# record_review_path <cwd> <解決済みの file path>
+#   file が cwd の work tree の中にあれば、その work tree の記録ファイルに 1 行を追記する。終了
+#   コードは 0 (記録しない場合も 0。呼び出し側の hook は fail-open)。git は cwd の work tree の
+#   toplevel でだけ実行し、file の directory では起動しない。dir = dirname、base = basename として:
+#   - toplevel = `git -C <cwd> rev-parse --show-toplevel` を `pwd -P` で実際の path にしたもの。
+#     取れなければ (cwd が repo の外) 記録しない
+#   - dir を `pwd -P` で実際の path にし、toplevel の下になければ記録しない。toplevel からの
+#     相対 directory に `.git` の要素があるもの (.git の中) と、toplevel より下の directory に
+#     `.git` があるもの (入れ子の repo・work tree の中に置いた linked worktree) も記録しない
+#   - repo 相対 path = toplevel からの相対 directory + base。git-dir =
+#     `git -C <toplevel> rev-parse --absolute-git-dir`
+#   - branch = `git -C <toplevel> symbolic-ref --short -q HEAD`。取れなければ (detached HEAD)
 #     記録しない
-#   - HEAD = `git -C <dir> rev-parse -q --verify 'HEAD^{commit}'`。取れなければ空文字
+#   - HEAD = `git -C <toplevel> rev-parse -q --verify 'HEAD^{commit}'`。取れなければ空文字
 #   - repo 相対 path が TAB か LF を含めば記録しない
 #   - `review_record_file <git-dir>` に 1 行を追記する。記録ファイルが symlink か、通常ファイル
 #     以外のものとして存在する場合は書かない
@@ -63,7 +67,8 @@
 #     git -C <target_cwd> -c core.quotePath=false -c diff.relative=false diff --name-status -z \
 #       -M100% --diff-filter=AMRT --ignore-submodules=none <merge_base> HEAD
 #
-#   - R (内容が完全に同じ rename): 求めない
+#   - R (内容が完全に同じ rename): rename 元もテキスト系文書なら求めない。rename 元が
+#     is_text_document_path を満たさなければ、A と同じく扱う
 #   - A: is_text_document_path を満たせば求める
 #   - M と T (symlink と通常ファイルの切り替え): is_text_document_path を満たし、かつ
 #     is_version_only_change が 0 でなければ求める
@@ -185,9 +190,13 @@ extract_review_paths() (
   return 0
 )
 
-# record_review_path <解決済みの file path> (契約はファイルヘッダ)
+# record_review_path <cwd> <解決済みの file path> (契約はファイルヘッダ)
+# git は cwd の work tree の toplevel でだけ実行し、file の directory では起動しない (別の repo の
+# 設定で git が外部のプログラムを起動しないようにするため)。file の位置は `pwd -P` で求めた実際の
+# path を toplevel と文字列で比べて判定する。
 record_review_path() {
-  local file="$1"
+  local cwd="$1"
+  local file="$2"
   local dir="${file%/*}"
   local base="${file##*/}"
   case "$file" in
@@ -196,21 +205,42 @@ record_review_path() {
   esac
   [ -n "$base" ] || return 0
 
-  local inside
-  inside=$(git -C "$dir" rev-parse --is-inside-work-tree 2>/dev/null) || return 0
-  [ "$inside" = "true" ] || return 0
-  local prefix
-  prefix=$(git -C "$dir" rev-parse --show-prefix 2>/dev/null) || return 0
+  local toplevel
+  toplevel=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || return 0
+  [ -n "$toplevel" ] || return 0
+  toplevel=$(cd "$toplevel" 2>/dev/null && pwd -P) || return 0
+  local real_dir
+  real_dir=$(cd "$dir" 2>/dev/null && pwd -P) || return 0
+
+  # file が toplevel の下になければ記録しない。toplevel からの相対 directory を求める。
+  local relative_dir=""
+  if [ "$real_dir" != "$toplevel" ]; then
+    case "$real_dir" in
+      "$toplevel"/*) relative_dir="${real_dir#"$toplevel"/}/" ;;
+      *) return 0 ;;
+    esac
+  fi
+  # .git の中のファイルと、toplevel より下に `.git` を持つ directory (入れ子の repo・linked
+  # worktree) の中のファイルは記録しない。
+  case "/$relative_dir" in
+    */.git/*) return 0 ;;
+  esac
+  local probe="$real_dir"
+  while [ -n "$probe" ] && [ "$probe" != "$toplevel" ]; do
+    [ -e "$probe/.git" ] && return 0
+    probe="${probe%/*}"
+  done
+
   local git_dir
-  git_dir=$(git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null) || return 0
+  git_dir=$(git -C "$toplevel" rev-parse --absolute-git-dir 2>/dev/null) || return 0
   [ -n "$git_dir" ] || return 0
   local branch
-  branch=$(git -C "$dir" symbolic-ref --short -q HEAD 2>/dev/null) || return 0
+  branch=$(git -C "$toplevel" symbolic-ref --short -q HEAD 2>/dev/null) || return 0
   [ -n "$branch" ] || return 0
   local head
-  head=$(git -C "$dir" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null) || head=""
+  head=$(git -C "$toplevel" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null) || head=""
 
-  local relative="${prefix}${base}"
+  local relative="${relative_dir}${base}"
   local tab=$'\t'
   local newline=$'\n'
   case "$relative" in
@@ -256,11 +286,17 @@ doc_paths_requiring_review() {
   while IFS= read -r -d '' change; do
     case "$change" in
       R*)
-        # 内容が同じ rename (`-M100%` で R になるもの) は記録を求めない。
+        # 内容が同じ rename (`-M100%` で R になるもの) は、rename 元もテキスト系文書なら記録を
+        # 求めない。rename 元がテキスト系文書でなければ (txt を md にした・除外 directory から
+        # 移した等)、追加と同じく扱う。
         if ! IFS= read -r -d '' source_path || ! IFS= read -r -d '' path; then
           status_code=1
           break
         fi
+        is_text_document_path "$source_path" && continue
+        is_text_document_path "$path" || continue
+        _review_records_is_symlink_in_head "$target_cwd" "$path" && continue
+        printf '%s\0' "$path"
         ;;
       A | M | T)
         if ! IFS= read -r -d '' path; then

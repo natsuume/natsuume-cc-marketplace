@@ -557,10 +557,12 @@ class ExtractReviewPathsTest(WorkspaceTestCase):
 
 
 class RecordReviewPathTest(WorkspaceTestCase):
-    """record_review_path <file>: file が属する work tree の git-dir に 1 行を追記する。"""
+    """record_review_path <cwd> <file>: cwd の work tree の中の file を、その git-dir に記録する。"""
 
-    def record(self, file: Path) -> None:
-        result = self.call_lib("record_review_path", str(file))
+    def record(self, file: Path, cwd: Path | None = None) -> None:
+        if cwd is None:
+            cwd = self.root / "repo"
+        result = self.call_lib("record_review_path", str(cwd), str(file))
         self.assertEqual(result.returncode, 0, decode(result.stderr))
         self.assertEqual(result.stdout, b"", decode(result.stdout))
 
@@ -578,7 +580,7 @@ class RecordReviewPathTest(WorkspaceTestCase):
         repository = Repository(path, self.env)
         repository.git("-c", f"init.defaultBranch={DEFAULT_BRANCH}", "init", "-q")
         repository.write("README.md", README_BASE)
-        self.record(path / "README.md")
+        self.record(path / "README.md", path)
         self.assertEqual(
             self.read_records(repository.git_dir()), [(DEFAULT_BRANCH, "", "README.md")]
         )
@@ -605,6 +607,23 @@ class RecordReviewPathTest(WorkspaceTestCase):
         self.record(repository.path / "docs" / "a.md")
         self.assertTrue(record_file.is_symlink())
         self.assertEqual(outside.read_text(encoding="utf-8"), "")
+
+    def test_file_in_a_subdirectory_of_the_cwd_is_recorded_from_the_toplevel(
+        self,
+    ) -> None:
+        repository = self.create_repository()
+        self.record(repository.path / "docs" / "a.md", repository.path / "sub")
+        self.assertEqual(
+            self.read_records(repository.git_dir()),
+            [(FEATURE_BRANCH, repository.head(), "docs/a.md")],
+        )
+
+    def test_cwd_outside_any_repository_records_nothing(self) -> None:
+        repository = self.create_repository()
+        outside = self.root / "plain"
+        outside.mkdir()
+        self.record(repository.path / "docs" / "a.md", outside)
+        self.assertEqual(self.all_record_files(), [])
 
 
 class RecordReviewHookTest(WorkspaceTestCase):
@@ -770,7 +789,9 @@ class RecordReviewHookTest(WorkspaceTestCase):
             repository, skill_payload("README.md", None), ["README.md"]
         )
 
-    def test_file_in_a_linked_worktree_is_recorded_in_its_git_dir(self) -> None:
+    def test_file_in_a_linked_worktree_is_recorded_when_the_cwd_is_there(
+        self,
+    ) -> None:
         repository = self.create_repository()
         linked_path = self.root / "linked"
         repository.git("worktree", "add", "-b", "wt-branch", str(linked_path))
@@ -778,21 +799,79 @@ class RecordReviewHookTest(WorkspaceTestCase):
         linked.write("docs/wt.md", "linked worktree の文書です。\n")
         self.assertNotEqual(linked.git_dir(), repository.git_dir())
         self.assertEqual(linked.git_dir().parent, repository.git_dir() / "worktrees")
+        self.run_record_hook(skill_payload("docs/wt.md", linked_path), linked_path)
+        self.assertEqual(
+            self.read_records(linked.git_dir()),
+            [("wt-branch", linked.head(), "docs/wt.md")],
+        )
+        self.assertEqual(self.read_records(repository.git_dir()), [])
+
+    def test_files_outside_the_cwd_work_tree_are_not_recorded(self) -> None:
+        repository = self.create_repository()
+        linked_path = self.root / "linked"
+        repository.git("worktree", "add", "-b", "wt-branch", str(linked_path))
+        linked = Repository(linked_path, self.env)
+        linked.write("docs/wt.md", "linked worktree の文書です。\n")
+        inner_path = repository.path / "inner-linked"
+        repository.git("worktree", "add", "-b", "inner-branch", str(inner_path))
+        Repository(inner_path, self.env).write("docs/in.md", "中の worktree です。\n")
+        nested_path = repository.path / "vendor" / "nested"
+        nested_path.mkdir(parents=True)
+        nested = Repository(nested_path, self.env)
+        nested.git("init", "-q")
+        nested.write("docs/n.md", "入れ子の repo の文書です。\n")
         cases = {
-            "絶対 path": str(linked_path / "docs" / "wt.md"),
-            "メインの worktree からの相対 path": "../linked/docs/wt.md",
+            "外の linked worktree (絶対 path)": str(linked_path / "docs" / "wt.md"),
+            "外の linked worktree (相対 path)": "../linked/docs/wt.md",
+            "work tree の中の linked worktree": "inner-linked/docs/in.md",
+            "work tree の中の入れ子の repo": "vendor/nested/docs/n.md",
         }
         for label, args in cases.items():
             with self.subTest(case=label):
-                self.clear_records(linked.git_dir())
                 self.run_record_hook(
                     skill_payload(args, repository.path), repository.path
                 )
-                self.assertEqual(
-                    self.read_records(linked.git_dir()),
-                    [("wt-branch", linked.head(), "docs/wt.md")],
-                )
-                self.assertEqual(self.read_records(repository.git_dir()), [])
+                self.assertEqual(self.all_record_files(), [])
+
+    def test_git_does_not_run_in_the_directories_of_other_repositories(
+        self,
+    ) -> None:
+        repository = self.create_repository()
+        nested_path = repository.path / "vendor" / "nested"
+        nested_path.mkdir(parents=True)
+        nested = Repository(nested_path, self.env)
+        nested.git("init", "-q")
+        nested.write("docs/n.md", "入れ子の repo の文書です。\n")
+        outside_path = self.root / "outside-repo"
+        outside_path.mkdir()
+        outside = Repository(outside_path, self.env)
+        outside.git("init", "-q")
+        outside.write("docs/o.md", "外の repo の文書です。\n")
+        log = self.root / "git-calls.log"
+        shim_dir = self.root / "git-shim"
+        shim_dir.mkdir()
+        real_git = shutil.which("git", path=self.env.get("PATH"))
+        self.assertIsNotNone(real_git)
+        shim = shim_dir / "git"
+        shim.write_text(
+            "#!/bin/sh\n"
+            f"printf '%s\\n' \"$PWD $*\" >>'{log}'\n"
+            f"exec '{real_git}' \"$@\"\n",
+            encoding="utf-8",
+        )
+        shim.chmod(0o755)
+        env = {**self.env, "PATH": f"{shim_dir}:{self.env.get('PATH', '')}"}
+        args = f"vendor/nested/docs/n.md {outside_path / 'docs' / 'o.md'} README.md"
+        self.run_record_hook(skill_payload(args, repository.path), repository.path, env)
+        calls = log.read_text(encoding="utf-8") if log.exists() else ""
+        for foreign in (nested_path, outside_path):
+            with self.subTest(repository=str(foreign)):
+                self.assertNotIn(str(foreign), calls)
+                self.assertNotIn(str(foreign.resolve()), calls)
+        self.assertEqual(
+            self.read_records(repository.git_dir()),
+            [(FEATURE_BRANCH, repository.head(), "README.md")],
+        )
 
     def test_detached_head_is_not_recorded(self) -> None:
         repository = self.create_repository()
@@ -885,6 +964,27 @@ class DocPathsRequiringReviewTest(WorkspaceTestCase):
             "doc_paths_requiring_review", str(repository.path), merge_base
         )
         self.assertEqual(self.entries(result), ["docs/link.md"])
+
+    def test_pure_rename_from_a_non_document_requires_a_review(self) -> None:
+        repository = self.create_repository(
+            name="renames",
+            branch=None,
+            extra_files={
+                "notes.txt": "文書ではなかったテキストです。\n",
+                "rules/moved.md": "除外 directory の文書です。\n",
+            },
+        )
+        merge_base = repository.git("rev-parse", DEFAULT_BRANCH).strip()
+        repository.git("switch", "-q", "-c", FEATURE_BRANCH)
+        repository.git("mv", "notes.txt", "notes.md")
+        (repository.path / "docs" / "moved").mkdir()
+        repository.git("mv", "rules/moved.md", "docs/moved/moved.md")
+        repository.git("mv", "docs/guide.md", "docs/guide2.md")
+        repository.commit_all("rename without content changes")
+        result = self.call_lib(
+            "doc_paths_requiring_review", str(repository.path), merge_base
+        )
+        self.assertEqual(self.entries(result), ["docs/moved/moved.md", "notes.md"])
 
     def test_documents_that_are_symlinks_in_head_are_not_required(self) -> None:
         repository = self.create_repository(name="symlinks", branch=None)

@@ -42,7 +42,7 @@ origin の default branch (origin/HEAD が指す branch。無ければ origin/ma
 次の変更は検査しません。
 
 - 版数 (`1.2.3` のような X.Y.Z の形の数字) だけの変更。版数以外の箇所が 1 文字でも変われば、表の値だけの更新のように地の文を変えない編集でも検査します
-- 内容を変えない rename。内容も変えた rename は、新しい path の文書の追加として検査します
+- 内容を変えない rename。内容も変えた rename と、rename 元がテキスト系文書でない rename (`.txt` を `.md` にした、`rules/` から別の directory に移した等) は、新しい path の文書の追加として検査します
 - 文書の削除
 - HEAD で symlink になっている文書。中身が参照先の path で、本文ではないためです。symlink から通常ファイルに切り替えた文書は、変更として検査します
 
@@ -61,7 +61,17 @@ hook は、args や引数の中から既存の文書ファイルを指す path �
 - 相対 path は、Claude Code の作業ディレクトリ (hook の入力の `cwd`) を基準に解決します。`~/` で始まる path は home directory からの path として解決します
 - 存在しないファイルを指す部分は取り出しません
 
-取り出した各ファイルの記録は、そのファイルが属する work tree の git-dir (`git rev-parse --absolute-git-dir` が返す directory。linked worktree では `.git/worktrees/<名前>/`) 直下の `.claude-natsuume-writing-reviewed` に追記します。1 行が 1 件の記録で、branch 名・その時点の HEAD の commit・repo 相対 path を TAB で区切って書きます。repo の外のファイルと、detached HEAD の work tree のファイルは記録しません。
+記録するのは、作業ディレクトリが属する work tree の中のファイルだけです。記録は、その work tree の git-dir (`git rev-parse --absolute-git-dir` が返す directory。linked worktree では `.git/worktrees/<名前>/`) 直下の `.claude-natsuume-writing-reviewed` に追記します。1 行が 1 件の記録で、branch 名・その時点の HEAD の commit・repo 相対 path を TAB で区切って書きます。
+
+次のファイルは記録しません。
+
+- 作業ディレクトリの work tree の外のファイル (一時ディレクトリの PR 本文の下書きや、別の repo のファイル)
+- work tree の中にある別の repo (入れ子の repo や、work tree の中に置いた linked worktree) のファイル
+- detached HEAD の work tree のファイル
+
+初めの 2 つを記録しないのは、hook が作業ディレクトリの work tree でだけ git を実行し、文書がある directory では git を起動しないためです。別の repo の設定によって、git が外部のプログラムを起動するのを防ぎます。
+
+linked worktree の文書は、作業ディレクトリをその worktree に移してから review してください。
 
 ### 照合の規則
 
