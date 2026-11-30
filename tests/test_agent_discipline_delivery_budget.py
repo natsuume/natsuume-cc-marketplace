@@ -24,6 +24,9 @@ UserPromptSubmit (inject-rules-part.sh の part 2/3 配送)、SubagentStart
    part 1 配送の出力が変わらず、予算・配送メモ本文の検査が実行されること
 6. 予算の境界: ちょうど 8,000 units は受理し、8,001 units は拒否すること
    (実ファイルに依存しない synthetic な文字列で within_size_budget を検査する)
+7. 配送メモ本文の残存の判定 (pre_degradation_missing_elements): (参照パス) 行の
+   欠落は許容し、配送メモ本文の欠落と、期待する配送メモ本文が空の場合は fail に
+   すること (synthetic な文字列で検査する)
 """
 
 from __future__ import annotations
@@ -713,6 +716,43 @@ class BudgetBoundaryTests(unittest.TestCase):
         self.assertEqual(SIZE_BUDGET_UNITS + 1, utf16_length(over_budget))
         self.assertTrue(within_size_budget(utf16_length(at_budget)))
         self.assertFalse(within_size_budget(utf16_length(over_budget)))
+
+
+class PreDegradationCheckTests(unittest.TestCase):
+    """配送メモ本文の残存の判定 (pre_degradation_missing_elements) を、実ファイルに
+    依存しない synthetic な文字列で固定する。"""
+
+    def test_pre_degradation_check_tolerates_path_line_removal(self) -> None:
+        """(参照パス) 行が欠落した payload であっても、配送メモ本文さえ残って
+        いれば pre_degradation_missing_elements は fail させないこと
+        (inject-always.sh が明示的に許可する第一段縮退への追従)。
+        """
+        note_payload = "synthetic delivery note body。"
+        context_without_path_line = f"body text without a path line\n\n{note_payload}\n"
+        self.assertNotIn(PATH_LINE_PREFIX, context_without_path_line)
+        self.assertEqual(
+            [],
+            pre_degradation_missing_elements(context_without_path_line, note_payload),
+        )
+
+    def test_pre_degradation_check_fails_when_note_body_missing(self) -> None:
+        """配送メモ本文が欠落した payload は、(参照パス) 行の有無に関わらず
+        pre_degradation_missing_elements を fail させること (本文喪失・
+        第二段以降の縮退を検出する)。
+        """
+        note_payload = "synthetic delivery note body。"
+        context_without_note = f"{PATH_LINE_PREFIX}/some/path\n\nunrelated body text\n"
+        self.assertNotEqual(
+            [], pre_degradation_missing_elements(context_without_note, note_payload)
+        )
+
+    def test_pre_degradation_check_fails_closed_on_empty_note_payload(self) -> None:
+        """note_payload 自体が空文字列 (delivery-note.md がヘッダのみ等で本文
+        を抽出できない場合) は、`in` 判定が常に真になり検査が事実上無効化
+        されないよう、それ自体を本文欠落として fail-closed に扱うこと。
+        """
+        context = f"{PATH_LINE_PREFIX}/some/path\n\nany body text\n"
+        self.assertNotEqual([], pre_degradation_missing_elements(context, ""))
 
 
 if __name__ == "__main__":

@@ -98,6 +98,7 @@ LEADTIME_SKILL = PLUGINS / "repo-analytics" / "skills" / "leadtime" / "SKILL.md"
 # agent-discipline
 AGENT_DISCIPLINE = PLUGINS / "agent-discipline"
 AGENT_DISCIPLINE_PROMPTS = AGENT_DISCIPLINE / "hooks" / "prompts"
+ALWAYS_1 = AGENT_DISCIPLINE_PROMPTS / "always-1.md"
 ALWAYS_2 = AGENT_DISCIPLINE_PROMPTS / "always-2.md"
 ALWAYS_3 = AGENT_DISCIPLINE_PROMPTS / "always-3.md"
 SUBAGENT_RULES = AGENT_DISCIPLINE_PROMPTS / "subagent-rules.md"
@@ -592,6 +593,12 @@ class AgentDisciplinePromptTest(ContractTestCase):
             for rule_id in ("closing-keyword", "comment-currency"):
                 with self.subTest(path=display_path(path), rule_id=rule_id):
                     self.assert_phrase_absent(display_path(path), read(path), f"rule:{rule_id}")
+        # マーカーだけを消して節の本文が残る場合も検出するため、注入文には節の見出しも
+        # 残っていないことを確かめる (closing keyword の手順は issue-start skill に残る)。
+        for path in (ALWAYS_1, ALWAYS_2, ALWAYS_3, SUBAGENT_RULES):
+            for heading in ("PR 作成時の closing keyword", "説明は常に最新の内容のみ"):
+                with self.subTest(path=display_path(path), heading=heading):
+                    self.assert_phrase_absent(display_path(path), read(path), heading)
         hooks_json = read(AGENT_DISCIPLINE_HOOKS_JSON)
         for phrase in ("rule:closing-keyword", "comment-currency"):
             with self.subTest(path=display_path(AGENT_DISCIPLINE_HOOKS_JSON), phrase=phrase):
