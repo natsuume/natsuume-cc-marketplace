@@ -4,7 +4,7 @@ UI (フロントエンド) 実装時の規律を配送するプラグインで�
 
 ## バージョン
 
-v0.6.0
+v0.6.1
 
 ## 概要
 
@@ -98,7 +98,7 @@ visibility-taxonomy・layout-stability・async-states の 3 ルールは、UI �
 
 ### なぜ SubagentStart でも注入するか
 
-agent-discipline の分業規律では、明確化された仕様に基づく実装は subagent へ委任するのが既定です。つまり UI 実装の実作業者は多くの場合 subagent であり、SessionStart 注入だけでは規律が実装しないメインセッションにしか届きません。SubagentStart 注入により、実作業者に規律が構造的に届きます (委任指示への埋め込みというメインセッション側の遵守に依存しない配送)。
+UI の実装は、メインセッションだけでなく subagent が行うこともあります。SessionStart の注入はメインセッションにしか届かないため、SubagentStart でも同じ規律を注入し、UI を実装する subagent に規律が届くようにします。メインセッションが委任指示に規律を書き写さなくても、subagent は規律を受け取ります。
 
 ### なぜ一部の agent を SubagentStart の注入から除外するか
 

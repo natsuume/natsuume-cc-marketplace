@@ -3,7 +3,7 @@
 # SessionStart と UserPromptSubmit で「暫定ルール (temporary rules)」を注入する。
 #
 # 暫定ルールとは、Claude Code 本体や外部ツールの問題が修正されるまでの間だけ配送したい
-# 一時的な作業規律であり、恒久規律 (always-*.md / discipline.md) と違い
+# 一時的な作業規律であり、恒久規律 (always-*.md) と違い
 # 「問題修正後にいつでも外せること」を第一要件とする。そのため本スクリプトは
 # inject-always.sh から独立した配送経路を持ち、以下の撤去手順を成立させる:
 #

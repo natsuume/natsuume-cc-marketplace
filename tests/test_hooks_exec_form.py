@@ -71,7 +71,6 @@ AGENT_DISCIPLINE_COMMAND_HOOKS = (
     ("UserPromptSubmit", script_path("inject-temporary.sh"), ()),
     ("UserPromptSubmit", script_path("inject-rules-part.sh"), ("2",)),
     ("UserPromptSubmit", script_path("inject-rules-part.sh"), ("3",)),
-    ("UserPromptSubmit", script_path("inject-discipline.sh"), ()),
     ("UserPromptSubmit", script_path("inject-auto.sh"), ()),
     ("UserPromptSubmit", script_path("check-uncommitted-on-session-start.sh"), ()),
 )
@@ -261,8 +260,8 @@ EXPECTED_PLUGIN_VERSIONS: dict[str, str] = {
     "pre-merge-cross-review": "4.1.1",
     "update-default-branch": "0.4.7",
     "natsuume-statusline": "0.11.8",
-    "agent-discipline": "5.0.0",
-    "ui-discipline": "0.6.0",
+    "agent-discipline": "6.0.0",
+    "ui-discipline": "0.6.1",
     "natsuume-writing": "0.14.0",
     "cross-model-advisor": "6.0.1",
     "antigravity-advisor": "0.2.0",

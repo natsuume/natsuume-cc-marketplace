@@ -1,9 +1,9 @@
-"""agent-discipline: 全モデル共通の規律配送 (常時適用ルール 3 part + 分業規律 1 版) の契約テスト。
+"""agent-discipline: 全モデル共通の規律配送 (常時適用ルール 3 part) の契約テスト。
 
 agent-discipline はメインセッションのモデルを判定せず、全モデルへ同じ規律を配送する。
 
 - ファイル構成 (``FileLayoutTest`` / ``HooksJsonTest`` / ``RemovedNameReferenceTest``):
-  常時適用ルールは always-{1,2,3}.md、分業規律は discipline.md の 1 版である。モデル別の版・
+  常時適用ルールは always-{1,2,3}.md の 1 版である。モデル別の版・
   自己ゲート前置き・モデル判定スクリプト・サブエージェントの Fable 実行経路の判定スクリプトは
   存在せず、hooks.json は ``PostModelSwitch`` を登録しない。``UserPromptSubmit`` は ``USER_PROMPT_SUBMIT_COMMANDS`` の順に command hook を
   実行する。hooks.json の ``description`` は現行のファイル名だけを書き、モデル判定の仕組みに
@@ -13,7 +13,8 @@ agent-discipline はメインセッションのモデルを判定せず、全モ
 - inject-always.sh (``InjectAlwaysTest``、SessionStart): stdin の ``.model`` と
   ``transcript_path`` を読まず、出力はモデルに依らず同一である。state file
   (``model-<sid>``) と pending マーカー (``pending-model-<sid>``) を作成も削除もしない。
-  session_id が非空なら UserPromptSubmit 側の配送済みマーカー 3 種を削除する。
+  session_id が非空なら UserPromptSubmit 側の配送済みマーカー (``delivered-rules-2-<sid>`` /
+  ``delivered-rules-3-<sid>``) を削除する。
   additionalContext は ``SELF_HEAL`` + 空行 + delivery-note.md + 改行 + ``(参照パス) <prompts
   dir>`` + 空行 + always-1.md である (prompt ファイルは先頭の保守者向け HTML コメントを除いた
   本文。以下同じ)。jq 不在・hook_event_name が空・always-1.md が読めない (空を含む) 場合は
@@ -22,22 +23,16 @@ agent-discipline はメインセッションのモデルを判定せず、全モ
   だけ動く。マーカー ``delivered-rules-<N>-<sid>`` が無ければ always-<N>.md の本文を配送して
   マーカーを書き、マーカーがあれば出力しない。state file / pending マーカーは出力に
   影響しない。入力が不正・always-<N>.md が読めない場合は出力もマーカーも無い。
-- inject-discipline.sh (``InjectDisciplineTest``、UserPromptSubmit): マーカー
-  ``delivered-discipline-<sid>`` が無ければ ``# agent-discipline: 分業規律`` + 空行 +
-  discipline.md を配送してマーカー (内容 ``delivered``) を書き、マーカーがあれば内容に依らず
-  出力しない。state file / pending マーカーは出力に影響しない。入力が不正・discipline.md が
-  読めない場合は出力もマーカーも無い。
-- 3 スクリプトの出力 JSON は ``{"hookSpecificOutput": {"hookEventName": <入力の
+- 2 スクリプトの出力 JSON は ``{"hookSpecificOutput": {"hookEventName": <入力の
   hook_event_name>, "additionalContext": ...}}`` だけを持つ。
 - プロンプト本文 (``PromptBodyContractTest``): 配送するプロンプトは ``sonnet`` / ``haiku`` を
   含まない。always-<N>.md の見出し・always-3.md が思考量を文章で指示しないこと (思考を
   増やす語 ``ALWAYS_THINKING_FORBIDDEN`` と、思考量に言及する文 ``ALWAYS_THINKING_SENTENCE``
-  を持たない)・rule ID 集合・discipline.md の必須 / 禁止文言と、見出し込みで 8,000 字以下の
-  サイズを固定する。
-- lint (``LintContractTest``): lint-prompt-sync.sh が現行ファイルを対象にし、分業規律の期待
-  rule ID 集合を定数 ``EXPECTED_DISCIPLINE_RULE_IDS`` に持つ。lint-payload-size.sh の
-  CASE_TABLE は state / pending を用意するケースと存在しないスクリプトのケースを持たず、
-  配送スクリプトごとに初回配送とマーカー存在時の無出力を実測する。CI workflow の paths が
+  を持たない)・rule ID 集合を固定する。
+- lint (``LintContractTest``): lint-prompt-sync.sh が現行ファイルを対象にする。
+  lint-payload-size.sh の CASE_TABLE は state / pending を用意するケースと存在しない
+  スクリプトのケースを持たず、配送スクリプトごとに初回配送とマーカー存在時の無出力を
+  実測する。CI workflow の paths が
   現行ファイルを 1 回ずつ持つ。lint-prompt-sync.sh の実行結果は
   tests/test_agent_discipline_step0_guard.py が検査する。
 - version (``VersionConsistencyTest``): plugin.json / marketplace.json / リポジトリ直下
@@ -74,18 +69,15 @@ REPO_README = ROOT / "README.md"
 PLUGIN_README = PLUGIN_DIR / "README.md"
 
 PLUGIN_NAME = "agent-discipline"
-PLUGIN_VERSION = "5.0.0"
+PLUGIN_VERSION = "6.0.0"
 
 INJECT_ALWAYS = "inject-always.sh"
 INJECT_RULES_PART = "inject-rules-part.sh"
-INJECT_DISCIPLINE = "inject-discipline.sh"
 
 # 配送するプロンプトファイル。
 ALWAYS_PARTS = ("always-1.md", "always-2.md", "always-3.md")
-DISCIPLINE_MD = "discipline.md"
 PRESENT_PROMPTS = (
     *ALWAYS_PARTS,
-    DISCIPLINE_MD,
     "subagent-rules.md",
     "delivery-note.md",
     "auto-mode.md",
@@ -95,7 +87,6 @@ PRESENT_SCRIPTS = (
     "check-uncommitted-on-session-start.sh",
     INJECT_ALWAYS,
     "inject-auto.sh",
-    INJECT_DISCIPLINE,
     INJECT_RULES_PART,
     "inject-subagent-rules.sh",
     "inject-temporary.sh",
@@ -145,13 +136,12 @@ USER_PROMPT_SUBMIT_COMMANDS = (
     (script_command("inject-temporary.sh"), []),
     (script_command(INJECT_RULES_PART), ["2"]),
     (script_command(INJECT_RULES_PART), ["3"]),
-    (script_command(INJECT_DISCIPLINE), []),
     (script_command("inject-auto.sh"), []),
     (script_command("check-uncommitted-on-session-start.sh"), []),
 )
 
 # hooks.json の description が名指しする現行のファイル名と、書いてはならない語。
-DESCRIPTION_REQUIRED_NAMES = (*ALWAYS_PARTS, DISCIPLINE_MD)
+DESCRIPTION_REQUIRED_NAMES = ALWAYS_PARTS
 DESCRIPTION_FORBIDDEN_PHRASES = (
     "判定不能",
     "one-shot 補正",
@@ -166,9 +156,6 @@ SELF_HEAL = (
     "スタブに記載されたパスの退避ファイルを Read で全文読了してから作業を開始すること。"
 )
 PATH_LINE_PREFIX = "(参照パス) "
-DISCIPLINE_HEADING = "# agent-discipline: 分業規律"
-DISCIPLINE_MARKER_CONTENT = "delivered"
-SIZE_LIMIT_CHARS = 8000
 
 STATE_DIR_NAME = "agent-discipline-state"
 SESSION_ID = "unified-discipline-session"
@@ -200,7 +187,6 @@ STATE_VARIANTS = (
 MODEL_NAMES_ABSENT_FROM_PROMPTS = ("sonnet", "haiku")
 PROMPTS_WITHOUT_MODEL_NAMES = (
     *ALWAYS_PARTS,
-    DISCIPLINE_MD,
     "subagent-rules.md",
     "delivery-note.md",
     "auto-mode.md",
@@ -209,39 +195,11 @@ PROMPTS_WITHOUT_MODEL_NAMES = (
 ALWAYS_THINKING_SENTENCE = "本文書の規律は、単純な作業での思考量を増やす理由にはならない。"
 ALWAYS_THINKING_FORBIDDEN = "考え抜く"
 
-EXPECTED_DISCIPLINE_RULE_IDS = {
-    "role-split",
-    "delegation-rules",
-    "delegation-instruction",
-    "escalation",
-}
-DISCIPLINE_REQUIRED_PHRASES = (
-    "**ワーカーは Opus 5.5 で動かす**",
-    "メインセッションが Opus 系以外のモデルで動いている場合",
-    '`model: "opus"` を明示する',
-    "**起動仕様で model が定められた runner には effort を指定しない**",
-    "**起動したサブエージェントの完了前にタスクを完了扱いにしない**",
-    "完了通知を受け取り",
-    "変更に着手する前に関連するファイル・文書・既存実装を",
-    "**委任指示にはスコープ制限の 1 文を必ず含める**",
-    "**委任では汎用的な再確認指示を加えない**",
-    "**Opus 5.5 への委任では effort の既定 `medium` を基準にする**",
-)
-DISCIPLINE_FORBIDDEN_PHRASES = (
-    "Opus 版",
-    "Sonnet 版",
-    "discipline-sonnet",
-    "Opus 5 / Opus 5.5",
-    # 提供されていない merge 前の Fable review
-    "fable-reviewer",
-    "pre-merge review",
-)
-
 RULE_ID_PATTERN = re.compile(r"<!--\s*rule:([a-zA-Z0-9_-]+)\s*-->")
 
 # CI workflow の paths に 1 回ずつ置く現行ファイル。
 WORKFLOW_REQUIRED_PATHS = tuple(
-    f"plugins/agent-discipline/hooks/prompts/{name}" for name in (*ALWAYS_PARTS, DISCIPLINE_MD)
+    f"plugins/agent-discipline/hooks/prompts/{name}" for name in ALWAYS_PARTS
 )
 
 # jq 不在を再現する PATH に置く外部コマンド (jq 以外)。
@@ -612,7 +570,6 @@ class InjectAlwaysTest(HookTestCase):
         markers = {
             f"delivered-rules-2-{SESSION_ID}": "",
             f"delivered-rules-3-{SESSION_ID}": "",
-            f"delivered-discipline-{SESSION_ID}": DISCIPLINE_MARKER_CONTENT,
         }
         result, state = self.run_always(self.session_start(), files=markers)
         self.context_of(result, "SessionStart")
@@ -764,95 +721,6 @@ class InjectRulesPartTest(HookTestCase):
                     self.assertNotIn(self.marker(part), state)
 
 
-@unittest.skipUnless(shutil.which("jq"), "hook integration requires jq")
-class InjectDisciplineTest(HookTestCase):
-    """inject-discipline.sh (UserPromptSubmit) は分業規律 1 版を at-most-once で配送する。"""
-
-    SCRIPT = SCRIPTS_DIR / INJECT_DISCIPLINE
-    MARKER = f"delivered-discipline-{SESSION_ID}"
-
-    def run_discipline(
-        self,
-        stdin: str,
-        *,
-        model: str | None = None,
-        pending: bool = False,
-        files: dict[str, str] | None = None,
-        without_jq: bool = False,
-        script: Path | None = None,
-    ) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
-        with tempfile.TemporaryDirectory() as temporary:
-            env = isolated_env(Path(temporary))
-            if without_jq:
-                env["PATH"] = path_without_jq(Path(temporary))
-            if model is not None or pending or files:
-                prepare_state(env, model=model, pending=pending, files=files)
-            result = run_hook(script or self.SCRIPT, env, stdin)
-            return result, snapshot(state_dir_of(env))
-
-    @staticmethod
-    def expected_context() -> str:
-        return f"{DISCIPLINE_HEADING}\n\n{read_prompt(DISCIPLINE_MD)}"
-
-    def test_first_delivery_is_heading_and_discipline_and_writes_the_marker(self) -> None:
-        result, state = self.run_discipline(payload("UserPromptSubmit"))
-        self.assertEqual(self.expected_context(), self.context_of(result, "UserPromptSubmit"))
-        self.assertEqual({self.MARKER: DISCIPLINE_MARKER_CONTENT}, state)
-
-    def test_output_does_not_depend_on_state_or_pending_files(self) -> None:
-        for label, model, pending in STATE_VARIANTS:
-            with self.subTest(state=label):
-                result, state = self.run_discipline(
-                    payload("UserPromptSubmit"), model=model, pending=pending
-                )
-                self.assertEqual(
-                    self.expected_context(), self.context_of(result, "UserPromptSubmit")
-                )
-                self.assertEqual(DISCIPLINE_MARKER_CONTENT, state.get(self.MARKER))
-
-    def test_existing_marker_suppresses_output_regardless_of_content(self) -> None:
-        for content in (DISCIPLINE_MARKER_CONTENT, "final", "sonnet-gate", ""):
-            for label, model, pending in (("no-state", None, False), *STATE_VARIANTS):
-                with self.subTest(marker=content, state=label):
-                    result, state = self.run_discipline(
-                        payload("UserPromptSubmit"),
-                        model=model,
-                        pending=pending,
-                        files={self.MARKER: content},
-                    )
-                    self.assert_silent(result, f"marker={content!r} {label}")
-                    self.assertEqual(content, state.get(self.MARKER))
-
-    def test_invalid_input_produces_no_output_and_no_marker(self) -> None:
-        cases = (
-            ("jq 不在", payload("UserPromptSubmit"), True),
-            ("不正 JSON", '{"hook_event_name": "UserPromptSubmit",', False),
-            ("hook_event_name が空", payload(""), False),
-            ("session_id が空", payload("UserPromptSubmit", session_id=""), False),
-        )
-        for label, stdin, without_jq in cases:
-            with self.subTest(case=label):
-                result, state = self.run_discipline(stdin, without_jq=without_jq)
-                self.assert_silent(result, label)
-                self.assertEqual({}, state)
-
-    def test_unreadable_discipline_produces_no_output_and_no_marker(self) -> None:
-        for label, prepare in (
-            ("空", lambda path: path.write_text("", encoding="utf-8")),
-            ("無い", lambda path: path.unlink()),
-        ):
-            with self.subTest(case=label):
-                with tempfile.TemporaryDirectory() as temporary:
-                    plugin_root = copy_plugin(Path(temporary))
-                    prepare(plugin_root / "hooks" / "prompts" / DISCIPLINE_MD)
-                    result, state = self.run_discipline(
-                        payload("UserPromptSubmit"),
-                        script=plugin_root / "hooks" / "scripts" / INJECT_DISCIPLINE,
-                    )
-                self.assert_silent(result, label)
-                self.assertNotIn(self.MARKER, state)
-
-
 class PromptBodyContractTest(unittest.TestCase):
     """配送するプロンプト本文の契約。"""
 
@@ -894,24 +762,6 @@ class PromptBodyContractTest(unittest.TestCase):
         )
         self.assertEqual(expected, actual)
 
-    def test_discipline_rule_ids(self) -> None:
-        ids = rule_ids(read(PROMPTS_DIR / DISCIPLINE_MD))
-        self.assertEqual(sorted(EXPECTED_DISCIPLINE_RULE_IDS), sorted(ids))
-
-    def test_discipline_contains_the_required_phrases(self) -> None:
-        text = read(PROMPTS_DIR / DISCIPLINE_MD)
-        missing = [phrase for phrase in DISCIPLINE_REQUIRED_PHRASES if phrase not in text]
-        self.assertEqual([], missing)
-
-    def test_discipline_does_not_contain_the_forbidden_phrases(self) -> None:
-        text = read(PROMPTS_DIR / DISCIPLINE_MD)
-        present = [phrase for phrase in DISCIPLINE_FORBIDDEN_PHRASES if phrase in text]
-        self.assertEqual([], present)
-
-    def test_discipline_delivery_fits_the_size_limit(self) -> None:
-        delivered = f"{DISCIPLINE_HEADING}\n\n{read_prompt(DISCIPLINE_MD)}"
-        self.assertLessEqual(len(delivered), SIZE_LIMIT_CHARS)
-
 
 class LintContractTest(unittest.TestCase):
     """lint スクリプトと CI workflow の対象。"""
@@ -920,14 +770,6 @@ class LintContractTest(unittest.TestCase):
         text = read(LINT_PROMPT_SYNC_SH)
         missing = [path for path in WORKFLOW_REQUIRED_PATHS if path not in text]
         self.assertEqual([], missing)
-
-    def test_lint_prompt_sync_declares_the_discipline_rule_ids(self) -> None:
-        match = re.search(
-            r'^EXPECTED_DISCIPLINE_RULE_IDS="([^"]*)"', read(LINT_PROMPT_SYNC_SH), re.MULTILINE
-        )
-        self.assertIsNotNone(match, "lint-prompt-sync.sh に EXPECTED_DISCIPLINE_RULE_IDS が無い")
-        assert match is not None
-        self.assertEqual(sorted(EXPECTED_DISCIPLINE_RULE_IDS), sorted(match.group(1).split()))
 
     def case_table(self) -> list[list[str]]:
         """lint-payload-size.sh の CASE_TABLE を行ごとの列 (id|script|arg|setup|expect|input) で返す。"""
@@ -954,7 +796,6 @@ class LintContractTest(unittest.TestCase):
         for script, arg in (
             (INJECT_RULES_PART, "2"),
             (INJECT_RULES_PART, "3"),
-            (INJECT_DISCIPLINE, "-"),
         ):
             with self.subTest(script=script, arg=arg):
                 targets = [row for row in rows if row[1] == script and row[2] == arg]
