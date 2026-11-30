@@ -63,6 +63,8 @@ CODEX_AUTO_MARK = PRE_PUSH_CODEX_REVIEW / "hooks" / "scripts" / "auto-mark.sh"
 
 # 委任先・参照先として名指しする識別子。
 RESCUE_RUNNER = "cross-model-advisor:codex-rescue-runner"
+
+# agent-discipline の注入から削った rule ID。他 plugin の文書からも参照しない。
 BASH_DECOMPOSE_RULE = "rule:bash-decompose"
 
 # 存在しない plugin 名。plugins/ 配下のどこにも残さない。
@@ -247,13 +249,9 @@ class UpdateDefaultBranchReferenceTest(ReferenceFixTestCase):
             [], offenders, f"「{REMOVED_PLUGIN_NAME}」が残るファイル: {offenders}"
         )
 
-    def test_skill_refers_to_the_bash_decompose_rule(self) -> None:
-        """A1: SKILL.md が agent-discipline の `rule:bash-decompose` を参照する。"""
-        self.assert_phrase_present(
-            repo_relative(UPDATE_DEFAULT_BRANCH_SKILL),
-            read(UPDATE_DEFAULT_BRANCH_SKILL),
-            BASH_DECOMPOSE_RULE,
-        )
+    def test_skill_does_not_refer_to_the_bash_decompose_rule(self) -> None:
+        """SKILL.md が、agent-discipline の注入から削った `rule:bash-decompose` を参照しない。"""
+        self.assert_phrase_absent(UPDATE_DEFAULT_BRANCH_SKILL, BASH_DECOMPOSE_RULE)
 
     def test_no_file_uses_git_checkout(self) -> None:
         """A2: update-default-branch 配下に `git checkout` が残らない。"""
@@ -280,13 +278,9 @@ class PrePushReviewReadmeReferenceTest(ReferenceFixTestCase):
         """A3: README に存在しない `../decompose-bash/` へのリンクが無い。"""
         self.assert_phrase_absent(PRE_PUSH_REVIEW_README, "../decompose-bash/")
 
-    def test_readme_refers_to_the_bash_decompose_rule(self) -> None:
-        """A3: README が agent-discipline の `rule:bash-decompose` を参照する。"""
-        self.assert_phrase_present(
-            repo_relative(PRE_PUSH_REVIEW_README),
-            read(PRE_PUSH_REVIEW_README),
-            BASH_DECOMPOSE_RULE,
-        )
+    def test_readme_does_not_refer_to_the_bash_decompose_rule(self) -> None:
+        """README が、agent-discipline の注入から削った `rule:bash-decompose` を参照しない。"""
+        self.assert_phrase_absent(PRE_PUSH_REVIEW_README, BASH_DECOMPOSE_RULE)
 
 
 class NatsuumeWritingReviewDelegationTest(ReferenceFixTestCase):
@@ -371,13 +365,12 @@ class AgentDisciplinePromptTest(ReferenceFixTestCase):
                 with self.subTest(file=repo_relative(path), phrase=phrase):
                     self.assert_phrase_absent(path, phrase)
 
-    def test_bash_decompose_rule_marker_is_kept(self) -> None:
-        """A8: ルール本体の書き換えで `rule:bash-decompose` マーカーが消えない。"""
+    def test_bash_decompose_rule_marker_is_removed(self) -> None:
+        """注入から削った `rule:bash-decompose` のマーカーが、always-1.md と
+        subagent-rules.md に残らない。"""
         for path in (ALWAYS_1, SUBAGENT_RULES):
             with self.subTest(file=repo_relative(path)):
-                self.assert_phrase_present(
-                    repo_relative(path), read(path), "<!-- rule:bash-decompose -->"
-                )
+                self.assert_phrase_absent(path, "<!-- rule:bash-decompose -->")
 
     def test_uncommitted_check_confirms_with_ask_user_question(self) -> None:
         """A9: 未コミット変更の確認が `AskUserQuestion` を使い、自由文の問いかけ例が無い。"""

@@ -43,7 +43,7 @@
 #
 # 契約:
 #   1. always-{1,2,3}.md それぞれから `<!-- rule:<id> -->` 形式のコメント行
-#      (例: `<!-- rule:bash-decompose -->`) を抽出し、 ID 集合を作る (grep -o
+#      (例: `<!-- rule:design-approval -->`) を抽出し、 ID 集合を作る (grep -o
 #      '<!-- rule:[a-z0-9-]\+ -->' などで抽出し、 `rule:` プレフィクスと `-->` サフィックスを
 #      取り除いた ID 文字列を要素とする)。 抽出結果は重複を保持したまま sort する (2. の
 #      単一ファイル内重複検査が重複保持出力に依存するため、 ここでは sort -u しない)。
@@ -202,20 +202,23 @@
 #   への参照) を CI で検知する。
 #
 # 契約:
-#   1. チェック 1 と同じ抽出方式 (extract_rule_ids) で subagent-rules.md の rule ID 集合を
-#      抽出する。subagent 固有ブロックのマーカー (subagent-rule: プレフィクス) は
-#      extract_rule_ids のパターンにマッチしないため、自然に検査対象外となる。
-#   2. 抽出できた ID が 1 件も無い場合は fail (チェック 1 と同方針。マーカー形式の変更や
-#      共有ルールの全削除という前提崩壊時に silent pass しない)。
+#   1. チェック 1 と同じパターン (RULE_MARKER_PATTERN) と整形 (marker_lines_to_rule_ids)
+#      で subagent-rules.md の rule ID 集合を抽出する。subagent 固有ブロックのマーカー
+#      (subagent-rule: プレフィクス) はこのパターンにマッチしないため、自然に検査対象外となる。
+#   2. 抽出できた ID が 1 件も無い場合は、 検査する ID が無いものとして pass する
+#      (subagent-rules.md が常時適用ルールと共有する rule を持たない構成を許す)。
 #   3. 抽出した各 ID が always-{1,2,3}.md の ID 集合の和集合 (チェック 1 で抽出・
 #      重複検査済みの ids_always.txt) に含まれていれば pass。含まれない ID があれば fail し、
 #      その ID を列挙してエラーメッセージに含める (方向は subagent -> always の片方向のみ。
 #      always 側にのみ存在する ID は「subagent に配送しない」という意図的な選択であり、
 #      検査しない)。
 #   4. 対象ファイルは pre-flight の存在チェック対象に加え、見つからなければ fail-closed
-#      (exit 1) とする。
-#   5. チェック 1〜3 の挙動には影響しない (共有するのは extract_rule_ids と WORKDIR、
-#      チェック 1 の ids_always.txt のみ)。
+#      (exit 1) とする。 抽出の grep は単独で実行して終了コードを確かめ、 一致なし (1) だけを
+#      2. のマーカー 0 件として扱う。 読み取りエラー等で 2 以上になった場合と、 一致した後に
+#      ID を取り出せない場合は fail-closed (exit 1) とする (これらを 2. のマーカー 0 件と
+#      取り違えて pass しないため)。
+#   5. チェック 1〜3 の挙動には影響しない (共有するのは RULE_MARKER_PATTERN・
+#      marker_lines_to_rule_ids と WORKDIR、 チェック 1 の ids_always.txt のみ)。
 #
 # CI 発火: .github/workflows/agent-discipline-prompt-lint.yml の paths filter に
 # subagent-rules.md を含める。
@@ -238,8 +241,7 @@ SUBAGENT_MD="plugins/agent-discipline/hooks/prompts/subagent-rules.md"
 
 # チェック 1 で always-{1,2,3}.md の和集合と完全一致を検査する、常時適用ルールの
 # rule ID の正本 (1 行 1 ID)。rule の追加・削除・改名は prompt ファイルと同時に更新する。
-EXPECTED_ALWAYS_RULE_IDS="bash-decompose
-design-approval
+EXPECTED_ALWAYS_RULE_IDS="design-approval
 issue-body
 issue-granularity
 autonomy-boundary
@@ -274,13 +276,21 @@ trap 'rm -rf "$WORKDIR"' EXIT INT TERM HUP
 
 echo "== check 1: rule ID set (always-{1,2,3}.md) =="
 
-extract_rule_ids() {
-  # $1 = file path。 `<!-- rule:<id> -->` から <id> だけを取り出しソートする。
+# `<!-- rule:<id> -->` 形式のマーカーに一致する grep -E のパターン (チェック 1/5 で共有)。
+RULE_MARKER_PATTERN='<!-- rule:[a-zA-Z0-9_-]+ -->'
+
+marker_lines_to_rule_ids() {
+  # stdin = grep -o で取り出したマーカー行。 <id> だけを取り出しソートする。
   # 重複マーカーはここでは除去しない (sort -u ではなく sort のみ): 単一ファイル内の重複検査
   # (check_no_intra_file_dup_ids) が uniq -d でこの重複保持出力に依存するため。
-  grep -Eo '<!-- rule:[a-zA-Z0-9_-]+ -->' "$1" 2>/dev/null \
-    | sed -e 's/<!-- rule:\(.*\) -->/\1/' \
-    | sort
+  sed -e 's/<!-- rule:\(.*\) -->/\1/' | sort
+}
+
+extract_rule_ids() {
+  # $1 = file path。 `<!-- rule:<id> -->` から <id> だけを取り出しソートする。
+  # grep の読み取りエラーは抑えるため、 読めないファイルは空の出力になる (チェック 1 は
+  # 空の出力を fail にする)。
+  grep -Eo "$RULE_MARKER_PATTERN" "$1" 2>/dev/null | marker_lines_to_rule_ids
 }
 
 # $1 = extract_rule_ids の出力ファイル (sort 済み・重複保持)、$2 = エラーメッセージ用の
@@ -570,26 +580,39 @@ fi
 echo ""
 echo "== check 5: subagent rule ID subset (subagent-rules.md ⊆ always-{1,2,3}.md union) =="
 
-extract_rule_ids "$SUBAGENT_MD" > "$WORKDIR/ids_subagent.txt"
-
-if [ ! -s "$WORKDIR/ids_subagent.txt" ]; then
-  echo "ERROR: <!-- rule:<id> --> 形式のコメントが 1 件も抽出できませんでした ($SUBAGENT_MD)。マーカー形式の変更、または共有ルールの全削除の可能性があります。" >&2
+# マーカー 0 件は pass させるため、extract_rule_ids (grep の読み取りエラーを抑え、パイプ
+# ラインの終了コードが sort のものになる) は使わない。grep を単独で実行して終了コードを
+# 確かめ、一致なし (1) だけを空の結果として受け入れ、読み取りエラー等 (2 以上) は止める。
+grep -Eo "$RULE_MARKER_PATTERN" "$SUBAGENT_MD" > "$WORKDIR/markers_subagent.txt" 2>/dev/null
+subagent_grep_status=$?
+if [ "$subagent_grep_status" -gt 1 ]; then
+  echo "ERROR: $SUBAGENT_MD から rule ID を抽出できません (grep の終了コード $subagent_grep_status)。ファイルの権限と読み取りエラーを確認してください。" >&2
   exit 1
 fi
-
-# always-{1,2,3}.md の ID 集合の和集合 (チェック 1 で抽出・重複検査済みの
-# ids_always.txt) に対する片方向の包含検査。comm -23 (sorted 前提) で
-# 「subagent 側にのみ存在する ID」を取り出す。extract_rule_ids は sort 済みの出力を
-# 返すため、そのまま comm に渡せる。
-comm -23 "$WORKDIR/ids_subagent.txt" "$WORKDIR/ids_always.txt" > "$WORKDIR/ids_subagent_orphan.txt"
-
-if [ -s "$WORKDIR/ids_subagent_orphan.txt" ]; then
-  echo "FAIL: $SUBAGENT_MD に、always-{1,2,3}.md の和集合に存在しない rule ID が含まれています (always 側での改名・削除への追従漏れ、または typo):" >&2
-  sed 's/^/  - /' "$WORKDIR/ids_subagent_orphan.txt" >&2
-  overall_fail=1
+if [ "$subagent_grep_status" -eq 1 ]; then
+  # grep の一致なし (1) の場合だけ、検査する ID が無いものとして pass する。
+  echo "OK: $SUBAGENT_MD に <!-- rule:<id> --> 形式のマーカーが無いため、検査する rule ID はありません"
 else
-  subagent_id_count=$(wc -l < "$WORKDIR/ids_subagent.txt" | tr -d ' ')
-  echo "OK: subagent rule IDs (${subagent_id_count} IDs) はすべて always-{1,2,3}.md の和集合に存在します"
+  # 一致した後に ID を取り出せない場合 (整形の失敗等) は、マーカー 0 件と取り違えずに止める。
+  marker_lines_to_rule_ids < "$WORKDIR/markers_subagent.txt" > "$WORKDIR/ids_subagent.txt"
+  if [ ! -s "$WORKDIR/ids_subagent.txt" ]; then
+    echo "ERROR: $SUBAGENT_MD の <!-- rule:<id> --> マーカーから rule ID を取り出せません。" >&2
+    exit 1
+  fi
+  # always-{1,2,3}.md の ID 集合の和集合 (チェック 1 で抽出・重複検査済みの
+  # ids_always.txt) に対する片方向の包含検査。comm -23 (sorted 前提) で
+  # 「subagent 側にのみ存在する ID」を取り出す。marker_lines_to_rule_ids は sort 済みの
+  # 出力を返すため、そのまま comm に渡せる。
+  comm -23 "$WORKDIR/ids_subagent.txt" "$WORKDIR/ids_always.txt" > "$WORKDIR/ids_subagent_orphan.txt"
+
+  if [ -s "$WORKDIR/ids_subagent_orphan.txt" ]; then
+    echo "FAIL: $SUBAGENT_MD に、always-{1,2,3}.md の和集合に存在しない rule ID が含まれています (always 側での改名・削除への追従漏れ、または typo):" >&2
+    sed 's/^/  - /' "$WORKDIR/ids_subagent_orphan.txt" >&2
+    overall_fail=1
+  else
+    subagent_id_count=$(wc -l < "$WORKDIR/ids_subagent.txt" | tr -d ' ')
+    echo "OK: subagent rule IDs (${subagent_id_count} IDs) はすべて always-{1,2,3}.md の和集合に存在します"
+  fi
 fi
 
 # ============================================================================

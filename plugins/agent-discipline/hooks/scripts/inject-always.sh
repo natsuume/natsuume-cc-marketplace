@@ -57,7 +57,7 @@
 # 文字数は bash 組み込みの `${#変数}` で数える。bash は hook を実行する環境の locale
 # (LC_ALL / LC_CTYPE / LANG) に従い、UTF-8 locale では文字 (code point) 数、C / POSIX 等の
 # 単一バイト locale ではバイト数を返す。そのため単一バイト locale では日本語の payload が
-# バイト数で計上されて 8,000 を超え、上記の縮退が発動する。外部コマンド (`wc -m` 等) は
+# バイト数で計上され、それが 8,000 を超えると上記の縮退が発動する。外部コマンド (`wc -m` 等) は
 # locale の扱いが実装 (GNU / BSD / uutils coreutils) によって異なるため使わない。
 #
 # ## 出力 JSON 形状
