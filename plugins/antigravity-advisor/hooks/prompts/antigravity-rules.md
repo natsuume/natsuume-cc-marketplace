@@ -44,7 +44,7 @@
 
 - 設計 / 仕様レベルの決定はユーザの専権事項である。助言はユーザに提示する推奨案を練るための判断材料として使い、`AskUserQuestion` によるユーザ確認の代替にしない
 - コード差分の finding を得る用途には使わない (merge 前の差分レビューは pre-merge-antigravity-review などのレビュー機構が担う)
-- subagent に相談させてよい場合は、委任指示に antigravity-advisor の使用許可を明示する (相談は利用枠の消費を伴う外部サービスの呼び出しのため、許可の無い subagent は相談しない)。subagent が最終報告で返した相談 request は、親が consult の手順で相談し、助言の採否を親が判断して作業報告に書く。request の相対 path は親の work tree の絶対パスに直し、symlink を解決した後も work tree の中にあることと、ファイルがあることを確かめてから書く。work tree の外を指す path は読ませるファイルに挙げない。親のファイルの内容が subagent の書いた抜粋と食い違う場合は、抜粋を証拠として request に書き、その path を読ませるファイルに挙げない
+- subagent に相談させてよい場合は、委任指示に antigravity-advisor の使用許可を明示する (相談は利用枠の消費を伴う外部サービスの呼び出しのため、許可の無い subagent は相談しない)。subagent が最終報告で返した相談 request は、親が consult の手順で相談し、助言の採否を親が判断して作業報告に書く。request の相対 path は親の work tree の絶対パスに直し、symlink を解決した後も work tree の中にあることと、ファイルがあることを確かめてから書く。work tree の外を指す path は読ませるファイルに挙げない。親の work tree の同じ path の `git hash-object` の値が subagent の添えた値と一致したファイルだけを読ませるファイルに挙げ、一致しない・値が無いファイルは、subagent の抜粋を証拠として request に書き、読ませるファイルに挙げない
 - request に token や credential などの秘密情報を書かず、秘密情報を含みうるファイル (`.env` などの環境変数のファイル、鍵・証明書、認証情報の設定ファイル) を読ませるファイルとして挙げない。相談に必要な事実は、秘密情報を除いて request に書く
 - Antigravity が使えないとき (agy 未 install・未ログイン・利用枠の超過・runner が `Status: execution-failed` を返した) は相談なしで作業を続行してよい。その場合は理由 (`Failure class` と `Recovery direction` の要点) を作業報告に含める
 

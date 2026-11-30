@@ -15,8 +15,12 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 0
 fi
 
-# prompt ファイルは hooks/scripts/../prompts/ にある。
-PROMPTS_DIR=$(cd "$(dirname "$0")/../prompts" 2>/dev/null && pwd)
+# prompt ファイルは hooks/scripts/../prompts/ にある。解決できない場合は、別の場所の
+# ファイルを読まないよう何も出さずに終わる。
+PROMPTS_DIR=$(cd "$(dirname "$0")/../prompts" 2>/dev/null && pwd) || exit 0
+if [ -z "$PROMPTS_DIR" ]; then
+  exit 0
+fi
 
 # 注入本文を読む。読み込みに失敗した (途中までしか読めなかった場合を含む)・空の場合は、
 # 欠けた注入で誤誘導しないよう何も出さずに終わる。

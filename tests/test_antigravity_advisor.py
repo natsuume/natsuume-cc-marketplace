@@ -1828,6 +1828,7 @@ class SessionRulesContractTest(unittest.TestCase):
             "親の work tree の絶対パスに直し",
             "symlink を解決した後も work tree の中にある",
             "work tree の外を指す path は読ませるファイルに挙げない",
+            "`git hash-object` の値が subagent の添えた値と一致したファイルだけ",
             "抜粋を証拠として request に書き",
             "秘密情報",
             "秘密情報を含みうるファイル",
@@ -1910,6 +1911,7 @@ class SubagentRulesContractTest(unittest.TestCase):
         self.assertIn("リポジトリのルートからの相対 path", line)
         self.assertNotIn("絶対パスで示す", line)
         self.assertIn("主張の根拠にした箇所は抜粋を request に書き", line)
+        self.assertIn("`git hash-object <path>` の値を添え", line)
         self.assertIn("自分が変更した、または新しく作ったファイル", line)
 
     def test_the_parent_decides_on_advice_unless_it_resumes_the_subagent(
