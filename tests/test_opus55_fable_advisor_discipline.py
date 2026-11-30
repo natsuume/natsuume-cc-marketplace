@@ -1,19 +1,11 @@
-"""agent-discipline: Opus 5.5 メイン向け分業規律・自走方針の契約テスト。
+"""agent-discipline: auto mode の自走方針の契約テスト。
 
-- 分業規律 (discipline.md) のヘッダコメントと冒頭文は、対象に Fable を含めない。
-- discipline.md の effort 規律は公式ガイド「Prompting Claude Opus 5.5」
-  (prompting-claude-opus-5-5、既定 effort は medium) を基準にし、rule:delegation-rules 節に
-  置く。Opus 5.5 の思考量は現在形の事実として書き、Opus 5 との比較と、Opus 5 の effort を
-  持ち込むことの禁止は書かない。Opus 5 基準の effort 見出しは持たない。
 - auto-mode.md (全モデル共通で配送) は、作業が残っている間の 4 種類の止まり方の禁止、
   止まってよい場合、既存の禁止 / 要確認事項を不要にしない旨を記述する。
 
-ワーカーのモデル・スコープ制限・再確認指示の文言など分業規律全体の必須文言は
-tests/test_agent_discipline_unified_discipline.py が検査する。
-
 subTest は使わない: pytest (subtest 対応版) では個々の subTest 失敗が SUBFAILED として
 分離報告される一方、親テストノード自体は PASSED と表示され判定が曖昧になるため、
-リスト集約 + 1 テスト = 1 判定に保つ (tests/test_opus5_effort_unpin.py と同じ慣行)。
+リスト集約 + 1 テスト = 1 判定に保つ。
 """
 
 from __future__ import annotations
@@ -24,34 +16,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PROMPTS = REPO_ROOT / "plugins" / "agent-discipline" / "hooks" / "prompts"
 
-DISCIPLINE = PROMPTS / "discipline.md"
-
 AUTO_MODE_FILES = {
     "agent-discipline/auto-mode.md": PROMPTS / "auto-mode.md",
 }
-
-# 節スコープ検査で切り出すセクション境界 (rule ID マーカー)。
-DELEGATION_RULES_MARKER = "<!-- rule:delegation-rules -->"
-DELEGATION_INSTRUCTION_MARKER = "<!-- rule:delegation-instruction -->"
-
-# discipline.md の effort 規律 (Opus 5.5 基準)。
-OPUS55_EFFORT_PHRASES = (
-    "Opus 5.5 への委任では effort の既定 `medium` を基準にする",
-    "境界が明確な機械的作業では `low` を検討し",
-    "`xhigh` / `max` は品質向上を確認できた作業に限る",
-    "Opus 5.5 は同じ effort 名でも 1 turn あたりの思考量が多い",
-)
-# rule:delegation-rules 節に含めない、Opus 5 との比較と effort の持ち込みの禁止。
-OPUS5_COMPARISON_PHRASES = (
-    "Opus 5 より",
-    "Opus 5 で使っていた effort",
-    "持ち込まない",
-)
-# 分業規律に含めない Opus 5 基準の effort 見出し。
-OPUS5_EFFORT_PHRASE = "Opus 5 を使う委任では effort を固定しない"
-
-# ヘッダコメントで参照する公式ガイド。
-OPUS55_GUIDE_SLUG = "prompting-claude-opus-5-5"
 
 # auto-mode.md の追加記述 (4 種類の止まり方・止まってよい場合・継続方法・既存確認との関係)。
 AUTO_MODE_PHRASES = (
@@ -68,66 +35,6 @@ AUTO_MODE_PHRASES = (
 
 def read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
-
-
-def delegation_rules_section(text: str) -> str:
-    """rule:delegation-rules 〜 rule:delegation-instruction の範囲を返す (無ければ空文字)。"""
-    start = text.find(DELEGATION_RULES_MARKER)
-    end = text.find(DELEGATION_INSTRUCTION_MARKER, max(start, 0))
-    return text[start:end] if 0 <= start < end else ""
-
-
-def header_comment(text: str) -> str:
-    """ファイル先頭の HTML コメント (`<!--` 〜 最初の `-->`) を返す (無ければ空文字)。"""
-    if not text.startswith("<!--"):
-        return ""
-    end = text.find("-->")
-    return text[: end + len("-->")] if end >= 0 else ""
-
-
-def intro_paragraph(text: str) -> str:
-    """ヘッダコメント直後の冒頭段落 (最初の rule ID マーカーより前の本文) を返す。"""
-    body = text[len(header_comment(text)) :]
-    end = body.find("<!-- rule:")
-    return (body[:end] if end >= 0 else body).strip()
-
-
-class DisciplineAudienceTests(unittest.TestCase):
-    """分業規律のヘッダコメントと冒頭文が Fable を対象に含めないこと。"""
-
-    def test_header_and_intro_do_not_target_fable(self) -> None:
-        text = read(DISCIPLINE)
-        present = [
-            part
-            for part, body in (
-                ("ヘッダコメント", header_comment(text)),
-                ("冒頭文", intro_paragraph(text)),
-            )
-            if "Fable" in body
-        ]
-        self.assertEqual([], present, f"discipline.md で Fable を対象に含む箇所: {present}")
-
-
-class Opus55EffortTests(unittest.TestCase):
-    """discipline.md の effort 規律が Opus 5.5 基準で rule:delegation-rules 節にあること。"""
-
-    def test_opus55_effort_phrases_present_in_delegation_rules(self) -> None:
-        section = delegation_rules_section(read(DISCIPLINE))
-        missing = [phrase for phrase in OPUS55_EFFORT_PHRASES if phrase not in section]
-        self.assertEqual([], missing, f"Opus 5.5 基準の effort 規律に無い文言: {missing}")
-
-    def test_opus5_comparison_absent_from_delegation_rules(self) -> None:
-        section = delegation_rules_section(read(DISCIPLINE))
-        present = [phrase for phrase in OPUS5_COMPARISON_PHRASES if phrase in section]
-        self.assertEqual(
-            [], present, f"rule:delegation-rules 節に残る Opus 5 との比較・持ち込みの禁止: {present}"
-        )
-
-    def test_opus5_effort_heading_absent(self) -> None:
-        self.assertNotIn(OPUS5_EFFORT_PHRASE, read(DISCIPLINE))
-
-    def test_header_comment_references_opus55_guide(self) -> None:
-        self.assertIn(OPUS55_GUIDE_SLUG, header_comment(read(DISCIPLINE)))
 
 
 class AutoModeStopPatternTests(unittest.TestCase):

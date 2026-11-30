@@ -2,7 +2,7 @@
 # lint-prompt-sync.sh
 #
 # agent-discipline plugin のプロンプトファイル (常時適用ルール hooks/prompts/always-1.md /
-# always-2.md / always-3.md の 3 part、分業規律 discipline.md、subagent-rules.md) と
+# always-2.md / always-3.md の 3 part、subagent-rules.md) と
 # hooks/hooks.json の 4 type:agent entries
 # (gh issue create / gh issue edit / gh pr create / gh pr edit) が、意図せず同期ドリフト
 # していないかを検証する構造 lint。
@@ -17,7 +17,9 @@
 #   .github/workflows/... への相対パス参照を用いるため)。 リポジトリルート以外から実行した
 #   場合や、 参照先ファイルが見つからない場合は fail-closed (exit 1) とし、 チェックを
 #   silent skip しない。
-# - exit code: 全チェック (1〜5) が pass のとき 0。 いずれかのチェックが fail、
+# - チェック番号: 1・2・3・5 の 4 つ (4 は欠番)。 README などがチェックを番号で参照するため、
+#   番号は詰めない。
+# - exit code: 全チェック (1・2・3・5) が pass のとき 0。 いずれかのチェックが fail、
 #   チェック 2 冒頭の前提検証が不成立、 または前提ファイルが読めない等の実行時
 #   エラーのときは 1。
 # - 動作環境: CI (ubuntu-latest) 上での動作を必須要件とするが、 macOS 互換は要件外
@@ -185,38 +187,6 @@
 #      同型の運用方針)。
 #
 # ============================================================================
-# チェック 4: 分業規律 (discipline.md) の rule ID セット
-# ============================================================================
-#
-# 対象ファイル:
-#   - plugins/agent-discipline/hooks/prompts/discipline.md
-#
-# 背景:
-#   分業規律は全モデル共通の 1 ファイルであり、rule ID セット (role-split / delegation-rules /
-#   delegation-instruction / escalation) を持つべき契約である。rule の意図しない追加・削除・
-#   改名と、同一 rule マーカーの重複を構造 lint で検知する。
-#
-# 契約:
-#   1. チェック 1 と同じ抽出方式 (extract_rule_ids) で discipline.md の `<!-- rule:<id> -->`
-#      ID を重複保持のまま抽出する。マーカーが 1 件も抽出できない場合は fail (exit 1) とする。
-#   2. 同一ファイル内で rule ID マーカーが重複していないことを検証する (チェック 1 と同じ
-#      check_no_intra_file_dup_ids)。重複があれば fail してその ID を列挙する。
-#   3. 抽出した ID 集合を、本スクリプト内の定数 EXPECTED_DISCIPLINE_RULE_IDS (分業規律が持つ
-#      べき rule ID の正本) と、順序に依らない集合として比較する。完全一致すれば pass。
-#      一致しない場合は fail し、欠落している ID と過剰な ID の両方向を列挙してエラー
-#      メッセージに含める。rule の追加・削除・改名は、prompt ファイルと同時にこの定数を
-#      更新する。
-#   4. 対象ファイルは pre-flight の存在チェック対象に加え、見つからなければ fail-closed
-#      (exit 1) とする。
-#
-# CI 発火:
-#   .github/workflows/agent-discipline-prompt-lint.yml の paths filter に discipline.md を
-#   含め、分業規律の変更でも本 lint が発火するようにする。
-#
-# スコープ外 (チェック 1 と同じ方針): ID セットが一致した上でのルール本文の表現差分
-# (意味的ドリフト) は自動検出せず、PR レビュー担当者が目視で確認する運用とする。
-#
-# ============================================================================
 # チェック 5: subagent-rules.md の rule ID サブセット検査
 # ============================================================================
 #
@@ -225,7 +195,7 @@
 #
 # 背景:
 #   subagent-rules.md (SubagentStart 注入) は常時適用ルールの「サブセット + subagent 固有
-#   ブロック」で構成されるため、チェック 1 / 4 (期待集合との完全一致) のような完全一致検査は
+#   ブロック」で構成されるため、チェック 1 (期待集合との完全一致) のような完全一致検査は
 #   適用できない。代わりに「rule: プレフィクスのマーカー ID が always-{1,2,3}.md の ID
 #   セットの和集合 (チェック 1 で期待集合との一致を検証済み) に含まれること」を検証し、
 #   always 側での rule ID の改名・削除に subagent 版が追従し損ねるドリフト (存在しない rule
@@ -235,7 +205,7 @@
 #   1. チェック 1 と同じ抽出方式 (extract_rule_ids) で subagent-rules.md の rule ID 集合を
 #      抽出する。subagent 固有ブロックのマーカー (subagent-rule: プレフィクス) は
 #      extract_rule_ids のパターンにマッチしないため、自然に検査対象外となる。
-#   2. 抽出できた ID が 1 件も無い場合は fail (チェック 1/4 と同方針。マーカー形式の変更や
+#   2. 抽出できた ID が 1 件も無い場合は fail (チェック 1 と同方針。マーカー形式の変更や
 #      共有ルールの全削除という前提崩壊時に silent pass しない)。
 #   3. 抽出した各 ID が always-{1,2,3}.md の ID 集合の和集合 (チェック 1 で抽出・
 #      重複検査済みの ids_always.txt) に含まれていれば pass。含まれない ID があれば fail し、
@@ -244,7 +214,7 @@
 #      検査しない)。
 #   4. 対象ファイルは pre-flight の存在チェック対象に加え、見つからなければ fail-closed
 #      (exit 1) とする。
-#   5. チェック 1〜4 の挙動には影響しない (共有するのは extract_rule_ids と WORKDIR、
+#   5. チェック 1〜3 の挙動には影響しない (共有するのは extract_rule_ids と WORKDIR、
 #      チェック 1 の ids_always.txt のみ)。
 #
 # CI 発火: .github/workflows/agent-discipline-prompt-lint.yml の paths filter に
@@ -264,7 +234,6 @@ ALWAYS_MD_1="plugins/agent-discipline/hooks/prompts/always-1.md"
 ALWAYS_MD_2="plugins/agent-discipline/hooks/prompts/always-2.md"
 ALWAYS_MD_3="plugins/agent-discipline/hooks/prompts/always-3.md"
 HOOKS_JSON="plugins/agent-discipline/hooks/hooks.json"
-DISCIPLINE_MD="plugins/agent-discipline/hooks/prompts/discipline.md"
 SUBAGENT_MD="plugins/agent-discipline/hooks/prompts/subagent-rules.md"
 
 # チェック 1 で always-{1,2,3}.md の和集合と完全一致を検査する、常時適用ルールの
@@ -278,20 +247,13 @@ issue-claim
 ask-user-question
 tdd-two-phase"
 
-# チェック 4 で discipline.md の rule ID 集合と完全一致を検査する、分業規律の rule ID の
-# 正本 (1 行 1 ID)。rule の追加・削除・改名は prompt ファイルと同時に更新する。
-EXPECTED_DISCIPLINE_RULE_IDS="role-split
-delegation-rules
-delegation-instruction
-escalation"
-
 # チェック 2 前提検証で使う、 期待される type:agent entry 数。
 EXPECTED_AGENT_ENTRIES=4
 
 overall_fail=0
 
 # --- pre-flight: リポジトリルートから実行されているか / jq が使えるか ---
-for f in "$ALWAYS_MD_1" "$ALWAYS_MD_2" "$ALWAYS_MD_3" "$HOOKS_JSON" "$DISCIPLINE_MD" "$SUBAGENT_MD"; do
+for f in "$ALWAYS_MD_1" "$ALWAYS_MD_2" "$ALWAYS_MD_3" "$HOOKS_JSON" "$SUBAGENT_MD"; do
   if [ ! -f "$f" ]; then
     echo "ERROR: $f が見つかりません。リポジトリルートから実行してください。" >&2
     exit 1
@@ -598,50 +560,6 @@ if [ "$check3_fail" -ne 0 ]; then
   overall_fail=1
 else
   echo "OK: gh pr create の Step 3 ブロックが必須キーワードをすべて含んでいます"
-fi
-
-# ============================================================================
-# チェック 4: 分業規律 (discipline.md) の rule ID セット
-# ============================================================================
-
-echo ""
-echo "== check 4: discipline rule ID set (discipline.md) =="
-
-extract_rule_ids "$DISCIPLINE_MD" > "$WORKDIR/ids_discipline_all.txt"
-
-if [ ! -s "$WORKDIR/ids_discipline_all.txt" ]; then
-  echo "ERROR: <!-- rule:<id> --> 形式のコメントが 1 件も抽出できませんでした ($DISCIPLINE_MD)。ファイル欠如またはコメント形式の変更の可能性があります。" >&2
-  exit 1
-fi
-
-check4_fail=0
-check_no_intra_file_dup_ids "$WORKDIR/ids_discipline_all.txt" "$DISCIPLINE_MD" || check4_fail=1
-
-# 抽出した ID 集合と期待集合 (EXPECTED_DISCIPLINE_RULE_IDS) の完全一致を検査する (チェック 1 と
-# 同じく、両辺を sort -u で整列してから comm で欠落と過剰を取り出す)。
-sort -u "$WORKDIR/ids_discipline_all.txt" > "$WORKDIR/ids_discipline.txt"
-printf '%s\n' "$EXPECTED_DISCIPLINE_RULE_IDS" | sort -u > "$WORKDIR/ids_discipline_expected.txt"
-comm -23 "$WORKDIR/ids_discipline_expected.txt" "$WORKDIR/ids_discipline.txt" > "$WORKDIR/ids_discipline_missing.txt"
-comm -13 "$WORKDIR/ids_discipline_expected.txt" "$WORKDIR/ids_discipline.txt" > "$WORKDIR/ids_discipline_extra.txt"
-
-if [ -s "$WORKDIR/ids_discipline_missing.txt" ] || [ -s "$WORKDIR/ids_discipline_extra.txt" ]; then
-  echo "FAIL: $DISCIPLINE_MD の rule ID 集合が期待集合 (EXPECTED_DISCIPLINE_RULE_IDS) と一致しません:" >&2
-  if [ -s "$WORKDIR/ids_discipline_missing.txt" ]; then
-    echo "  欠落している ID:" >&2
-    sed 's/^/    - /' "$WORKDIR/ids_discipline_missing.txt" >&2
-  fi
-  if [ -s "$WORKDIR/ids_discipline_extra.txt" ]; then
-    echo "  期待集合に無い (過剰な) ID:" >&2
-    sed 's/^/    - /' "$WORKDIR/ids_discipline_extra.txt" >&2
-  fi
-  check4_fail=1
-fi
-
-if [ "$check4_fail" -eq 0 ]; then
-  discipline_id_count=$(wc -l < "$WORKDIR/ids_discipline.txt" | tr -d ' ')
-  echo "OK: discipline.md matches the expected rule ID set (${discipline_id_count} IDs, no duplicates)"
-else
-  overall_fail=1
 fi
 
 # ============================================================================

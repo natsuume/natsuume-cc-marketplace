@@ -4,9 +4,8 @@
 - Anthropic 公式ガイド (claude-prompting-best-practices / prompting-claude-fable-5 /
   prompting-claude-opus-5 / prompting-claude-sonnet-5 / context engineering blog) に
   照らした監査で確定した是正内容を、実行可能仕様として固定する。
-- agent-discipline: 分業規律 (discipline.md) が持つ委任規律の canonical 文。
-  lint-prompt-sync.sh は rule ID 集合のみを検査し本文の表現を見ないため、canonical 文の
-  存在を本テストで固定する。
+- agent-discipline: 常時適用ルール (always-3.md) の AskUserQuestion 必須化ルールの scope
+  限定 caveat と、subagent-rules.md の bash-decompose が持つ単一論理操作パイプの許容規定。
 - git-guardrails: rebase-workflow skill に残る bash-decompose 規律違反 (コマンド置換 +
   変数連結の一括スクリプト例) の除去と、origin/HEAD stale 対策の追加。
 - pre-push-review: reviewer report の自由記述フィールドを、数値の上限ではなく
@@ -27,7 +26,6 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGINS = REPO_ROOT / "plugins"
 
-DISCIPLINE = PLUGINS / "agent-discipline" / "hooks" / "prompts" / "discipline.md"
 ALWAYS_3 = PLUGINS / "agent-discipline" / "hooks" / "prompts" / "always-3.md"
 SUBAGENT_RULES = PLUGINS / "agent-discipline" / "hooks" / "prompts" / "subagent-rules.md"
 REBASE_SKILL = PLUGINS / "git-guardrails" / "skills" / "rebase-workflow" / "SKILL.md"
@@ -41,62 +39,9 @@ REVIEW_CADENCE_RULES = (
 UI_PATTERNS_SKILL = PLUGINS / "ui-discipline" / "skills" / "ui-patterns" / "SKILL.md"
 DRAFT_SKILL = PLUGINS / "natsuume-writing" / "skills" / "draft" / "SKILL.md"
 
-DISCIPLINE_VARIANTS = {
-    "discipline.md": DISCIPLINE,
-}
-
-# 分業規律に存在すべき canonical 文 (委任規律の本体)。
-SHARED_CANONICAL_PHRASES = (
-    # 並列委任は単一メッセージ内の複数 Agent 呼び出しでのみ成立する
-    "同一メッセージで並列に委任し",
-    # 全件報告要求の対象カテゴリ
-    "調査・レビュー・検証系",
-    # fork 禁止の正の代替
-    "代わりに、必要な文脈を指示文に埋め込んだ新規起動 (セクション 2 の self-contained 要件) を使う",
-    # 特定ツール使用意図の明示の具体例
-    "(例: 必ず WebSearch で最新情報を確認させる)",
-    # 目的・背景を渡す意図の限定
-    "目的・背景は判断を委ねる根拠ではなく",
-    # 副作用手順固定の例示
-    "state を書くテストは隔離した TMPDIR を env 指定",
-)
-
 
 def read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
-
-
-class AgentDisciplineParityTest(unittest.TestCase):
-    """分業規律の canonical 文の存在と環境値ハードコードの不在を固定する。"""
-
-    def test_shared_canonical_phrases_exist_in_all_discipline_files(self) -> None:
-        for phrase in SHARED_CANONICAL_PHRASES:
-            missing = [
-                name for name, path in DISCIPLINE_VARIANTS.items() if phrase not in read(path)
-            ]
-            self.assertEqual(
-                [], missing, f"canonical 文 {phrase!r} を含まないファイル: {missing}"
-            )
-
-    def test_no_environment_effort_value_hardcode(self) -> None:
-        """セッション既定 effort の環境固有値 (xhigh) をハードコードしない。
-
-        環境設定の変更でプロンプトが陳腐化し、条件形の記述と矛盾して読めるため
-        (公式ガイドの「矛盾する指示の併存は性能を下げる」)。分業規律は委任先に
-        選べる effort 値として xhigh を挙げる (「`xhigh` / `max` は品質向上を
-        確認できた作業に限る」) ため、値トークンの不在ではなく、
-        「セッション既定」「セッションの既定」と xhigh を同じ文に置く記述
-        (セッション既定の値としての言及) の不在を検査する。
-        """
-        default_with_xhigh = re.compile(
-            r"セッションの?既定[^。\n]*xhigh|xhigh[^。\n]*セッションの?既定"
-        )
-        offenders = [
-            name
-            for name, path in DISCIPLINE_VARIANTS.items()
-            if default_with_xhigh.search(read(path))
-        ]
-        self.assertEqual([], offenders, f"環境値ハードコードが残るファイル: {offenders}")
 
 
 class AlwaysAskUserQuestionScopeTest(unittest.TestCase):

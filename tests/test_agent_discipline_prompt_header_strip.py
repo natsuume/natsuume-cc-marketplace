@@ -1,10 +1,9 @@
 """agent-discipline: 注入スクリプトは prompt ファイル先頭の保守者向け HTML コメントを除いて配送する。
 
-対象の配送 (``DELIVERIES``) は、次の 7 スクリプト・8 配送経路が読む prompt ファイルである。
+対象の配送 (``DELIVERIES``) は、次の 6 スクリプト・7 配送経路が読む prompt ファイルである。
 
 - inject-always.sh (SessionStart): delivery-note.md と always-1.md
 - inject-rules-part.sh 2 / 3 (UserPromptSubmit): always-2.md / always-3.md
-- inject-discipline.sh (UserPromptSubmit): discipline.md
 - inject-subagent-rules.sh (SubagentStart): subagent-rules.md
 - inject-temporary.sh (SessionStart): temporary/*.md
 - inject-auto.sh (UserPromptSubmit、permission_mode が auto): auto-mode.md
@@ -72,7 +71,6 @@ SELF_HEAL = (
     "スタブに記載されたパスの退避ファイルを Read で全文読了してから作業を開始すること。"
 )
 PATH_LINE_PREFIX = "(参照パス) "
-DISCIPLINE_HEADING = "# agent-discipline: 分業規律"
 
 # check-uncommitted-on-session-start.sh が穴埋めするプレースホルダ。
 CWD_PLACEHOLDER = "{{CWD}}"
@@ -190,11 +188,6 @@ def assemble_rules_part_3(bodies: list[str], prompts_dir: Path) -> str:
     return body.replace(CLAIM_SCRIPT_PLACEHOLDER, str(script_path))
 
 
-def assemble_discipline(bodies: list[str], _prompts_dir: Path) -> str:
-    (body,) = bodies
-    return f"{DISCIPLINE_HEADING}\n\n{body}"
-
-
 def assemble_temporary(bodies: list[str], _prompts_dir: Path) -> str:
     return "\n\n".join(body for body in bodies if body)
 
@@ -225,13 +218,6 @@ DELIVERIES = (
         event="UserPromptSubmit",
         targets=("always-3.md",),
         assemble=assemble_rules_part_3,
-    ),
-    Delivery(
-        label="inject-discipline.sh (discipline.md)",
-        script="inject-discipline.sh",
-        event="UserPromptSubmit",
-        targets=("discipline.md",),
-        assemble=assemble_discipline,
     ),
     Delivery(
         label="inject-subagent-rules.sh (subagent-rules.md)",
