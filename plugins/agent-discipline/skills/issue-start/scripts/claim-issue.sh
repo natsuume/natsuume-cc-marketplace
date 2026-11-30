@@ -63,7 +63,15 @@
 #    - 先着が自分でなければ、POST の応答で得た id の comment だけを削除して撤退する
 #      (`session=` で探し直して削除しない。--ignore-comment-id で除いた自分の session の
 #      claim を消さないため)
-# 5. 先着が自分なら、ラベル `ai:in-progress` を付ける
+# 5. 先着が自分なら、ラベル `ai:in-progress` を付ける。付ける前に repo のラベルを全件取得し、
+#    同じ名前のラベル (GitHub のラベル名は大文字小文字を区別しないので、比較も区別しない) が
+#    無ければ、名前 `ai:in-progress`・色 `1D76DB`・説明「AI session が着手中」で作る。すでに
+#    あるラベルの色と説明は変えない (`gh label create` に `--force` を付けない)
+#    - 作成が失敗しても付与に進み、結果は付与の成否で決める。失敗の理由を gh のメッセージで
+#      見分けない: 別 session が先に作っていた (「すでにある」) なら付与は成功し、権限不足など
+#      でラベルが無いままなら付与も失敗して `label=failed` になる
+#    - repo のラベルの取得が失敗したら (非ゼロ終了・ページ取得不能・JSON として読めない応答)、
+#      作成をせずに付与だけを試みる
 #
 # ============================================================================
 # 境界・異常系
@@ -79,6 +87,8 @@
 #   せず exit 2。投稿済みの自分の claim は削除しない (ユーザーが状態を確認できるように残す)
 # - step 4 の取得結果に自分の claim が無い → 確保を確定せず exit 2 (削除しない)
 # - 先着判定で負けた後、自分の claim の削除が失敗 → exit 2 (撤退扱いにしない)
+# - step 5 の repo のラベルの取得の失敗 → 作成をせずに付与だけを試みる
+# - step 5 のラベルの作成の失敗 → 付与に進む (結果は付与の成否で決まる)
 # - ラベル付与の失敗 → 確保として exit 0、stdout は `claimed comment_id=<id> label=failed`
 #   (確保は claim comment の先着で決まり、ラベルは人間向けの目印のため)
 #
@@ -88,7 +98,7 @@
 #
 # `{owner}` / `{repo}` は gh が current repository から解決する。<N> は issue 番号。
 #
-# - ラベルの取得:
+# - issue のラベルの取得 (step 1):
 #     gh api 'repos/{owner}/{repo}/issues/<N>'
 #   (応答の `.labels[].name`)
 # - comment の全件取得 (早期判定と先着判定の両方):
@@ -101,6 +111,11 @@
 #   (応答の `.id` と `.created_at` を使う)
 # - 先着判定で負けたときの削除:
 #     gh api -X DELETE 'repos/{owner}/{repo}/issues/comments/<id>'
+# - repo のラベルの全件取得 (step 5):
+#     gh api --paginate 'repos/{owner}/{repo}/labels?per_page=100'
+#   (応答の `.[].name`。ページの結合と取得の失敗の扱いは comment の全件取得と同じ)
+# - ラベルの作成 (step 5):
+#     gh label create ai:in-progress --color 1D76DB --description 'AI session が着手中'
 # - ラベルの付与:
 #     gh issue edit <N> --add-label ai:in-progress
 # - 待機: sleep 3 (PATH 上の sleep)

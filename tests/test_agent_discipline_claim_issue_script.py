@@ -19,12 +19,22 @@
 - ``gh api -X POST 'repos/{owner}/{repo}/issues/<N>/comments' -f body=<本文>``
   (kind ``post_comment``)
 - ``gh api -X DELETE 'repos/{owner}/{repo}/issues/comments/<id>'`` (kind ``delete_comment``)
-- ``gh issue edit <N> --add-label ai:in-progress`` (kind ``add_label``)
+- ``gh api --paginate 'repos/{owner}/{repo}/labels?per_page=100'`` (kind ``list_labels``。
+  repo のラベルを comment の一覧と同じ形でページごとに出力する)
+- ``gh label create ai:in-progress --color 1D76DB --description 'AI session が着手中'``
+  (kind ``create_label``。argv がこれと完全に一致しなければ ``unknown`` になるので、``--force``
+  の付いた呼び出しや色・説明の違う呼び出しは記録に残る。同じ名前のラベル (大文字小文字を区別
+  しない) が repo にあれば、実物の gh と同じく exit 1 で終わる。成功時は stdout に 1 行書く)
+- ``gh issue edit <N> --add-label ai:in-progress`` (kind ``add_label``。repo にラベルが無ければ、
+  実物の gh と同じく ``'ai:in-progress' not found`` で exit 1 になる)
 
 状態ファイルの形式 (``base_state`` が既定値を作る):
 
 - ``issue``: issue 番号 (数値)。コマンドの <N> がこれと違えば ``unknown`` になる
 - ``labels``: issue に付いているラベル名の配列
+- ``repo_labels``: repo にあるラベル名の配列 (既定は ``ai:in-progress`` だけ)
+- ``repo_labels_after_list``: ``list_labels`` の直後に ``repo_labels`` へ加えるラベル名 (確認と
+  作成のあいだに他 session がラベルを作る race の再現)
 - ``comments``: comment (``id``・``created_at``・``body``) の配列。一覧は id 昇順で返す
 - ``page_size``: ``--paginate`` の 1 ページの件数 (小さくすると 2 ページ以上に分かれる)
 - ``next_comment_id`` / ``post_created_at``: POST で作る comment の id と created_at
@@ -47,6 +57,9 @@
 - ``ClaimSuccessTest``: 確保 (stdout `claimed comment_id=<id>`、exit 0、ラベル付与)、claim
   本文の書式、claim ではない comment・他のラベルを無視すること、sleep 3 の位置、自分の
   claim が 2 ページ目にある場合、ラベル付与の失敗 (`label=failed`)
+- ``ClaimLabelCreationTest``: repo にラベルが無ければ作ってから付けること (別 session が先に
+  作った場合・作成の失敗・確認の失敗・ラベルがある repo で作成しないこと・先着の確定前に確認も
+  作成もしないこと)
 - ``ClaimEarlyRetreatTest``: 早期判定の撤退 (`retreat reason=label` / `existing-claim`、
   2 ページ目の claim を含む) で投稿しないこと
 - ``ClaimRaceTest``: 先着判定 (`(created_at, 数値 id)` の辞書順最小、id は数値として比べる、
@@ -100,7 +113,20 @@ LATER = "2026-10-01T00:00:11Z"
 OLD = "2026-09-30T00:00:00Z"
 
 # 書き込みを伴う gh の呼び出し。
-WRITE_KINDS = ("post_comment", "delete_comment", "add_label")
+WRITE_KINDS = ("post_comment", "delete_comment", "create_label", "add_label")
+
+# repo にラベルが無いときに作るラベルの色と説明。
+LABEL_COLOR = "1D76DB"
+LABEL_DESCRIPTION = "AI session が着手中"
+CREATE_LABEL_ARGV = [
+    "label",
+    "create",
+    IN_PROGRESS_LABEL,
+    "--color",
+    LABEL_COLOR,
+    "--description",
+    LABEL_DESCRIPTION,
+]
 
 CLAIM_BODY_PATTERN = re.compile(
     r"🔒 ai:claim branch=(?P<branch>\S+) session=(?P<session>\S+) ts=(?P<ts>\S+)"
@@ -126,6 +152,10 @@ STATE_PATH = os.environ["FAKE_GH_STATE"]
 LOG_PATH = os.environ["FAKE_GH_LOG"]
 REPO = "repos/{owner}/{repo}"
 DELETE_ENDPOINT = re.compile(r"repos/\{owner\}/\{repo\}/issues/comments/(\d+)")
+LABEL = "ai:in-progress"
+CREATE_LABEL_ARGS = [
+    "label", "create", LABEL, "--color", "1D76DB", "--description", "AI session が着手中",
+]
 
 
 def load_state():
@@ -184,8 +214,12 @@ def classify(argv, state):
     """呼び出しを kind と付随情報に分類する。"""
     issue = str(state["issue"])
     if argv[:2] == ["issue", "edit"]:
-        if argv[2:] == [issue, "--add-label", "ai:in-progress"]:
+        if argv[2:] == [issue, "--add-label", LABEL]:
             return "add_label", {}
+        return "unknown", {}
+    if argv[:1] == ["label"]:
+        if argv == CREATE_LABEL_ARGS:
+            return "create_label", {}
         return "unknown", {}
     if argv[:1] != ["api"]:
         return "unknown", {}
@@ -204,6 +238,14 @@ def classify(argv, state):
         and endpoint == f"{REPO}/issues/{issue}/comments?per_page=100"
     ):
         return "get_comments", {}
+    if (
+        method == "GET"
+        and paginate
+        and not slurp
+        and not fields
+        and endpoint == f"{REPO}/labels?per_page=100"
+    ):
+        return "list_labels", {}
     if (
         method == "POST"
         and plain
@@ -232,16 +274,20 @@ def sorted_comments(state):
     return sorted(state["comments"], key=lambda comment: comment["id"])
 
 
-def pages(state):
-    comments = sorted_comments(state)
+def pages(state, items):
     size = max(1, int(state.get("page_size", 100)))
-    chunks = [comments[start:start + size] for start in range(0, len(comments), size)]
+    chunks = [items[start:start + size] for start in range(0, len(items), size)]
     return chunks or [[]]
 
 
-def paginated_output(state):
+def paginated_output(state, items):
     """gh api --paginate の出力 (ページごとの JSON 配列を連続させたもの)。"""
-    return "".join(json.dumps(page, ensure_ascii=False) for page in pages(state))
+    return "".join(json.dumps(page, ensure_ascii=False) for page in pages(state, items))
+
+
+def repo_has_label(state, name):
+    """GitHub のラベル名は大文字小文字を区別しない。"""
+    return any(label.lower() == name.lower() for label in state["repo_labels"])
 
 
 def main():
@@ -278,7 +324,22 @@ def main():
         labels = [{"name": name} for name in state["labels"]]
         output = json.dumps({"number": state["issue"], "labels": labels}, ensure_ascii=False)
     elif kind == "get_comments":
-        output = paginated_output(state)
+        output = paginated_output(state, sorted_comments(state))
+    elif kind == "list_labels":
+        labels = [{"name": name} for name in state["repo_labels"]]
+        output = paginated_output(state, labels)
+        state["repo_labels"].extend(state.get("repo_labels_after_list", []))
+        state["repo_labels_after_list"] = []
+    elif kind == "create_label":
+        if repo_has_label(state, LABEL):
+            code = 1
+            sys.stderr.write(
+                f'label with name "{LABEL}" already exists; '
+                "use `--force` to update its color and description\n"
+            )
+        else:
+            state["repo_labels"].append(LABEL)
+            output = f"created label {LABEL}"
     elif kind == "post_comment":
         comment_id = int(state.get("next_comment_id", 1000))
         state["next_comment_id"] = comment_id + 1
@@ -302,9 +363,14 @@ def main():
             code = 1
             sys.stderr.write("fake gh: HTTP 404: Not Found\n")
     elif kind == "add_label":
-        if "ai:in-progress" not in state["labels"]:
-            state["labels"].append("ai:in-progress")
-        output = "https://github.com/owner/repo/issues/" + str(state["issue"])
+        url = "https://github.com/owner/repo/issues/" + str(state["issue"])
+        if not repo_has_label(state, LABEL):
+            code = 1
+            sys.stderr.write(f"failed to update {url}: '{LABEL}' not found\n")
+        else:
+            if LABEL not in state["labels"]:
+                state["labels"].append(LABEL)
+            output = url
 
     save_state(state)
     entry["exit"] = code
@@ -349,10 +415,12 @@ def plain_comment(comment_id: int, body: str, created_at: str = OLD) -> dict[str
 
 
 def base_state(**overrides: Any) -> dict[str, Any]:
-    """偽の gh の状態の既定値 (ラベルも comment も無い issue)。"""
+    """偽の gh の状態の既定値 (ラベルも comment も無い issue。repo にはラベルがある)。"""
     state: dict[str, Any] = {
         "issue": int(ISSUE),
         "labels": [],
+        "repo_labels": [IN_PROGRESS_LABEL],
+        "repo_labels_after_list": [],
         "comments": [],
         "page_size": 100,
         "next_comment_id": POSTED_ID,
@@ -647,6 +715,145 @@ class ClaimSuccessTest(ClaimIssueScriptTestCase):
         self.assertEqual(f"claimed comment_id={POSTED_ID} label=failed", run.line)
         self.assert_label_added(run)
         self.assert_not_deleted(run)
+
+
+class ClaimLabelCreationTest(ClaimIssueScriptTestCase):
+    """repo にラベル `ai:in-progress` が無ければ作ってから付ける (step 5)。"""
+
+    def kind_positions(self, run: ClaimRun, kind: str) -> list[int]:
+        return run.positions(lambda call: call.get("kind") == kind)
+
+    def assert_checked_then_added(self, run: ClaimRun) -> None:
+        """repo のラベルの確認を先着判定の取得の後に 1 回だけ行い、その後に付与を 1 回行う。"""
+        fetches = self.kind_positions(run, "get_comments")
+        checks = self.kind_positions(run, "list_labels")
+        adds = self.kind_positions(run, "add_label")
+        self.assertEqual(1, len(checks), f"ラベルの確認の回数: {run.describe()}")
+        self.assertEqual(1, len(adds), f"ラベル付与の回数: {run.describe()}")
+        self.assertLess(fetches[-1], checks[0], f"確認が先着判定より前: {run.describe()}")
+        self.assertLess(checks[0], adds[0], f"付与が確認より前: {run.describe()}")
+
+    def assert_created_once_before_adding(self, run: ClaimRun) -> None:
+        """ラベルの作成を確認と付与のあいだに 1 回だけ行う。"""
+        checks = self.kind_positions(run, "list_labels")
+        creates = self.kind_positions(run, "create_label")
+        adds = self.kind_positions(run, "add_label")
+        self.assertEqual(1, len(creates), f"ラベルの作成の回数: {run.describe()}")
+        self.assertLess(checks[0], creates[0], f"作成が確認より前: {run.describe()}")
+        self.assertLess(creates[0], adds[0], f"付与が作成より前: {run.describe()}")
+
+    def assert_not_created(self, run: ClaimRun) -> None:
+        self.assertEqual([], run.gh_calls("create_label"), f"ラベルを作った: {run.describe()}")
+
+    def test_missing_label_is_created_then_added(self) -> None:
+        """repo にラベルが無ければ、名前 `ai:in-progress`・色 `1D76DB`・説明「AI session が
+        着手中」で作ってから付け、`claimed comment_id=<id>` を返す (exit 0)。"""
+        run = self.run_claim(base_state(repo_labels=["P2", "bug"]))
+        self.assert_claimed(run)
+        self.assert_checked_then_added(run)
+        self.assert_created_once_before_adding(run)
+        self.assertEqual(CREATE_LABEL_ARGV, run.gh_calls("create_label")[0]["argv"])
+        self.assertIn(IN_PROGRESS_LABEL, run.state["repo_labels"])
+        self.assertIn(IN_PROGRESS_LABEL, run.state["labels"])
+
+    def test_label_created_by_another_session_is_added(self) -> None:
+        """確認の後に別 session がラベルを作り、作成が「すでにある」で失敗しても、作成済みとして
+        付与に進み、`claimed comment_id=<id>` を返す (exit 0)。"""
+        state = base_state(repo_labels=[], repo_labels_after_list=[IN_PROGRESS_LABEL])
+        run = self.run_claim(state)
+        self.assert_claimed(run)
+        self.assert_checked_then_added(run)
+        self.assert_created_once_before_adding(run)
+        self.assertEqual(1, run.gh_calls("create_label")[0]["exit"], run.describe())
+        self.assertIn(IN_PROGRESS_LABEL, run.state["labels"])
+
+    def test_create_failure_reports_label_failed(self) -> None:
+        """作成が権限不足などで失敗し、ラベルが無いままなら、確保として exit 0 を返し、stdout を
+        `claimed comment_id=<id> label=failed` にする。claim は削除しない。"""
+        state = base_state(repo_labels=[], failures={"create_label": {}})
+        run = self.run_claim(state)
+        self.assertEqual(0, run.returncode, run.describe())
+        self.assertEqual(f"claimed comment_id={POSTED_ID} label=failed", run.line, run.describe())
+        self.assertEqual(1, len(run.gh_calls("create_label")), run.describe())
+        self.assert_not_deleted(run)
+        self.assert_comment_ids(run, {POSTED_ID})
+        self.assertNotIn(IN_PROGRESS_LABEL, run.state["labels"])
+
+    def test_existing_label_is_not_created(self) -> None:
+        """repo にラベルがあれば作成を試みず、付けて `claimed comment_id=<id>` を返す。大文字
+        小文字だけが違う名前のラベルも、あるものとして扱う (GitHub のラベル名は大文字小文字を
+        区別しない)。"""
+        cases = {
+            "同じ名前": [IN_PROGRESS_LABEL],
+            "大文字小文字だけが違う名前": ["P2", "AI:In-Progress"],
+        }
+        for case, repo_labels in cases.items():
+            with self.subTest(case=case):
+                run = self.run_claim(base_state(repo_labels=repo_labels))
+                self.assert_claimed(run)
+                self.assert_checked_then_added(run)
+                self.assert_not_created(run)
+
+    def test_label_on_a_later_page_is_found(self) -> None:
+        """repo のラベルが複数ページに分かれ、`ai:in-progress` が 2 ページ目にあっても作成しない。"""
+        state = base_state(page_size=2, repo_labels=["a", "b", IN_PROGRESS_LABEL])
+        run = self.run_claim(state)
+        self.assert_claimed(run)
+        self.assert_checked_then_added(run)
+        self.assert_not_created(run)
+
+    def test_label_check_failure_skips_creation(self) -> None:
+        """repo のラベルの確認が失敗したら、作成をせずに付与だけを試みる。付与が成功すれば
+        `claimed comment_id=<id>`、失敗すれば `claimed comment_id=<id> label=failed` を返す
+        (どちらも exit 0)。"""
+        failures = {
+            "非ゼロ終了": {},
+            "空の応答": {"exit_code": 0, "stdout": ""},
+            "読めない応答": {"exit_code": 0, "stdout": "<html>"},
+            "配列ではない応答": {"exit_code": 0, "stdout": "{}"},
+            "途中までの出力で非ゼロ終了": {"stdout": json.dumps([{"name": "P2"}])},
+        }
+        repos = {
+            "ラベルがある repo": ([IN_PROGRESS_LABEL], f"claimed comment_id={POSTED_ID}"),
+            "ラベルが無い repo": ([], f"claimed comment_id={POSTED_ID} label=failed"),
+        }
+        for failure_case, failure in failures.items():
+            for repo_case, (repo_labels, expected_line) in repos.items():
+                with self.subTest(failure=failure_case, repo=repo_case):
+                    state = base_state(
+                        repo_labels=repo_labels, failures={"list_labels": failure}
+                    )
+                    run = self.run_claim(state)
+                    self.assertEqual(0, run.returncode, run.describe())
+                    self.assertEqual(expected_line, run.line, run.describe())
+                    self.assert_checked_then_added(run)
+                    self.assert_not_created(run)
+                    self.assert_not_deleted(run)
+
+    def test_no_label_check_or_creation_before_winning(self) -> None:
+        """撤退と停止の経路では、repo のラベルの確認も作成も付与もしない (確認は先着の確定の
+        後だけ)。"""
+        cases = {
+            "早期判定の撤退": (
+                base_state(repo_labels=[], comments=[claim_comment(7, OLD, OTHER_SESSION)]),
+                1,
+            ),
+            "先着判定で負けた": (
+                base_state(
+                    repo_labels=[],
+                    after_post_comments=[claim_comment(999, EARLIER, OTHER_SESSION)],
+                ),
+                1,
+            ),
+            "自分の claim が無い": (base_state(repo_labels=[], post_visible=False), 2),
+        }
+        for case, (state, expected_exit) in cases.items():
+            with self.subTest(case=case):
+                run = self.run_claim(state)
+                self.assertEqual(expected_exit, run.returncode, run.describe())
+                self.assertEqual([], run.gh_calls("list_labels"), run.describe())
+                self.assert_not_created(run)
+                self.assert_label_not_added(run)
 
 
 class ClaimEarlyRetreatTest(ClaimIssueScriptTestCase):
