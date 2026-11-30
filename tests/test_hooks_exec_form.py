@@ -261,7 +261,7 @@ EXPECTED_PLUGIN_VERSIONS: dict[str, str] = {
     "pre-merge-cross-review": "4.1.1",
     "update-default-branch": "0.4.7",
     "natsuume-statusline": "0.11.8",
-    "agent-discipline": "4.1.4",
+    "agent-discipline": "5.0.0",
     "ui-discipline": "0.6.0",
     "natsuume-writing": "0.14.0",
     "cross-model-advisor": "6.0.1",
