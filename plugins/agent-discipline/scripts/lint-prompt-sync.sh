@@ -202,9 +202,9 @@
 #   への参照) を CI で検知する。
 #
 # 契約:
-#   1. チェック 1 と同じ抽出方式 (extract_rule_ids) で subagent-rules.md の rule ID 集合を
-#      抽出する。subagent 固有ブロックのマーカー (subagent-rule: プレフィクス) は
-#      extract_rule_ids のパターンにマッチしないため、自然に検査対象外となる。
+#   1. チェック 1 と同じパターン (RULE_MARKER_PATTERN) と整形 (marker_lines_to_rule_ids)
+#      で subagent-rules.md の rule ID 集合を抽出する。subagent 固有ブロックのマーカー
+#      (subagent-rule: プレフィクス) はこのパターンにマッチしないため、自然に検査対象外となる。
 #   2. 抽出できた ID が 1 件も無い場合は、 検査する ID が無いものとして pass する
 #      (subagent-rules.md が常時適用ルールと共有する rule を持たない構成を許す)。
 #   3. 抽出した各 ID が always-{1,2,3}.md の ID 集合の和集合 (チェック 1 で抽出・
@@ -213,10 +213,11 @@
 #      always 側にのみ存在する ID は「subagent に配送しない」という意図的な選択であり、
 #      検査しない)。
 #   4. 対象ファイルは pre-flight の存在チェック対象に加え、見つからなければ fail-closed
-#      (exit 1) とする。 存在しても読めない場合は、 抽出の前に検出して fail-closed (exit 1)
-#      とする (読み取りエラーを 2. のマーカー 0 件と取り違えて pass しないため)。
-#   5. チェック 1〜3 の挙動には影響しない (共有するのは extract_rule_ids と WORKDIR、
-#      チェック 1 の ids_always.txt のみ)。
+#      (exit 1) とする。 抽出の grep は単独で実行して終了コードを確かめ、 一致なし (1) だけを
+#      2. のマーカー 0 件として扱う。 読み取りエラー等で 2 以上になった場合は fail-closed
+#      (exit 1) とする (読み取りエラーを 2. のマーカー 0 件と取り違えて pass しないため)。
+#   5. チェック 1〜3 の挙動には影響しない (共有するのは RULE_MARKER_PATTERN・
+#      marker_lines_to_rule_ids と WORKDIR、 チェック 1 の ids_always.txt のみ)。
 #
 # CI 発火: .github/workflows/agent-discipline-prompt-lint.yml の paths filter に
 # subagent-rules.md を含める。
@@ -274,13 +275,21 @@ trap 'rm -rf "$WORKDIR"' EXIT INT TERM HUP
 
 echo "== check 1: rule ID set (always-{1,2,3}.md) =="
 
-extract_rule_ids() {
-  # $1 = file path。 `<!-- rule:<id> -->` から <id> だけを取り出しソートする。
+# `<!-- rule:<id> -->` 形式のマーカーに一致する grep -E のパターン (チェック 1/5 で共有)。
+RULE_MARKER_PATTERN='<!-- rule:[a-zA-Z0-9_-]+ -->'
+
+marker_lines_to_rule_ids() {
+  # stdin = grep -o で取り出したマーカー行。 <id> だけを取り出しソートする。
   # 重複マーカーはここでは除去しない (sort -u ではなく sort のみ): 単一ファイル内の重複検査
   # (check_no_intra_file_dup_ids) が uniq -d でこの重複保持出力に依存するため。
-  grep -Eo '<!-- rule:[a-zA-Z0-9_-]+ -->' "$1" 2>/dev/null \
-    | sed -e 's/<!-- rule:\(.*\) -->/\1/' \
-    | sort
+  sed -e 's/<!-- rule:\(.*\) -->/\1/' | sort
+}
+
+extract_rule_ids() {
+  # $1 = file path。 `<!-- rule:<id> -->` から <id> だけを取り出しソートする。
+  # grep の読み取りエラーは抑えるため、 読めないファイルは空の出力になる (チェック 1 は
+  # 空の出力を fail にする)。
+  grep -Eo "$RULE_MARKER_PATTERN" "$1" 2>/dev/null | marker_lines_to_rule_ids
 }
 
 # $1 = extract_rule_ids の出力ファイル (sort 済み・重複保持)、$2 = エラーメッセージ用の
@@ -570,14 +579,16 @@ fi
 echo ""
 echo "== check 5: subagent rule ID subset (subagent-rules.md ⊆ always-{1,2,3}.md union) =="
 
-# extract_rule_ids は grep の読み取りエラーを抑えるため、読めないファイルもマーカー 0 件と
-# 同じ空の出力になる。マーカー 0 件は pass させるので、読めることを抽出の前に確かめる。
-if [ ! -r "$SUBAGENT_MD" ]; then
-  echo "ERROR: $SUBAGENT_MD を読み取れません。権限を確認してください。" >&2
+# マーカー 0 件は pass させるため、extract_rule_ids (grep の読み取りエラーを抑え、パイプ
+# ラインの終了コードが sort のものになる) は使わない。grep を単独で実行して終了コードを
+# 確かめ、一致なし (1) だけを空の結果として受け入れ、読み取りエラー等 (2 以上) は止める。
+grep -Eo "$RULE_MARKER_PATTERN" "$SUBAGENT_MD" > "$WORKDIR/markers_subagent.txt" 2>/dev/null
+subagent_grep_status=$?
+if [ "$subagent_grep_status" -gt 1 ]; then
+  echo "ERROR: $SUBAGENT_MD から rule ID を抽出できません (grep の終了コード $subagent_grep_status)。ファイルの権限と読み取りエラーを確認してください。" >&2
   exit 1
 fi
-
-extract_rule_ids "$SUBAGENT_MD" > "$WORKDIR/ids_subagent.txt"
+marker_lines_to_rule_ids < "$WORKDIR/markers_subagent.txt" > "$WORKDIR/ids_subagent.txt"
 
 if [ ! -s "$WORKDIR/ids_subagent.txt" ]; then
   # マーカーが 1 件も無い場合は、検査する ID が無いものとして pass する。
@@ -585,8 +596,8 @@ if [ ! -s "$WORKDIR/ids_subagent.txt" ]; then
 else
   # always-{1,2,3}.md の ID 集合の和集合 (チェック 1 で抽出・重複検査済みの
   # ids_always.txt) に対する片方向の包含検査。comm -23 (sorted 前提) で
-  # 「subagent 側にのみ存在する ID」を取り出す。extract_rule_ids は sort 済みの出力を
-  # 返すため、そのまま comm に渡せる。
+  # 「subagent 側にのみ存在する ID」を取り出す。marker_lines_to_rule_ids は sort 済みの
+  # 出力を返すため、そのまま comm に渡せる。
   comm -23 "$WORKDIR/ids_subagent.txt" "$WORKDIR/ids_always.txt" > "$WORKDIR/ids_subagent_orphan.txt"
 
   if [ -s "$WORKDIR/ids_subagent_orphan.txt" ]; then

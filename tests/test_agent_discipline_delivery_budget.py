@@ -300,6 +300,19 @@ def copy_hooks_with_synthetic_always_1(directory: str) -> Path:
     return hooks
 
 
+# inject-always.sh の自己修復指示の代入 (`SELF_HEAL='...'` の 1 行)。
+SELF_HEAL_ASSIGNMENT = re.compile(r"^SELF_HEAL='([^']*)'$", re.MULTILINE)
+
+
+def self_heal_text() -> str:
+    """inject-always.sh の SELF_HEAL の値を返す (代入が見つからなければ空文字)。
+
+    UTF-8 locale が無いホストで、組み立てる payload の文字数を見積もるのに使う。
+    """
+    match = SELF_HEAL_ASSIGNMENT.search(read(INJECT_ALWAYS_SH))
+    return match.group(1) if match else ""
+
+
 def body_without_leading_comment(text: str) -> str:
     """prompt ファイルの内容から、hook が配送する本文を求める。
 
@@ -610,10 +623,15 @@ class LocaleFallbackDeliveryTests(unittest.TestCase):
       8,000 を超えると、文字数で計上する hook でも縮退が起き、バイト計上の検査と
       して区別できなくなる。この 2 つの前提は、各テストが単一バイト locale で
       hook を実行する前に、UTF-8 locale で同じ複製が組み立てる payload を測って
-      確かめる (_synthetic_hooks_copy)
+      確かめる (_synthetic_hooks_copy)。UTF-8 locale が確認できない場合 (UTF8_LOCALE
+      が None) は、測る代わりに Python で見積もる: 合成本文のバイト数が 8,000 を
+      超えることと、自己修復指示 (inject-always.sh の SELF_HEAL の代入から読む)・
+      配送メモ・複製先のパスから組み立てた参照パスの行・合成本文の文字数の和が
+      8,000 以下であることを確かめる
     - skip 境界: 制御用の単一バイト locale (C / POSIX) がホストで確認できない
-      場合 (detect_non_utf8_locale が None) と、前提を測るための UTF-8 locale が
-      確認できない場合 (UTF8_LOCALE が None) に、理由付きの明示 skip とする。
+      場合 (detect_non_utf8_locale が None) のみ、理由付きの明示 skip とする。
+      UTF-8 locale が確認できない場合は skip せず、前提を見積もりで確かめて
+      (a)〜(e) を実行する。
       locale 由来の skip 条件はこれ以外に設けない (クラスに付く jq 可用性の
       skip guard は hook 統合テスト共通の環境前提であり、本契約の対象外として
       維持する)
@@ -695,18 +713,49 @@ class LocaleFallbackDeliveryTests(unittest.TestCase):
         """always-1.md の配送本文を合成本文に置き換えた ``hooks/`` の複製を directory に
         作り、そのパスを返す。
 
-        返す前に、同じ複製の inject-always.sh を UTF-8 locale (文字数で計上) で実行し、
-        組み立てた payload を測る。文字数で計上すると縮退しないため、この配送は
-        自己修復指示・配送メモ・参照パスの行・合成本文を含む payload 全体になる。
-        その payload のバイト数が 8,000 を超え、文字数が 8,000 以下であることを
-        確かめる。UTF-8 locale が確認できない場合は測れないため skip する。
+        返す前に、組み立てる payload のバイト数が 8,000 を超え、文字数が 8,000 以下で
+        あることを確かめる。UTF-8 locale が確認できれば測り
+        (_assert_synthetic_payload_measured)、確認できなければ Python で見積もる
+        (_assert_synthetic_payload_estimated)。
         """
-        if UTF8_LOCALE is None:
-            self.skipTest(
-                "UTF-8 locale がホストで確認できず、組み立てた payload の文字数を"
-                "測れないため skip"
-            )
         hooks = copy_hooks_with_synthetic_always_1(directory)
+        if UTF8_LOCALE is None:
+            self._assert_synthetic_payload_estimated(hooks)
+        else:
+            self._assert_synthetic_payload_measured(hooks)
+        return hooks
+
+    def _assert_synthetic_payload_estimated(self, hooks: Path) -> None:
+        """UTF-8 locale が無い場合に、組み立てる payload の大きさを Python で見積もる。
+
+        hook は自己修復指示・配送メモ・参照パスの行・合成本文を改行でつないで組み立てる。
+        自己修復指示は inject-always.sh の SELF_HEAL の代入から読み、参照パスの行は
+        複製先の prompts ディレクトリのパスから組み立てる。
+        """
+        self_heal = self_heal_text()
+        self.assertTrue(self_heal, "inject-always.sh から SELF_HEAL の値を読み取れない")
+        path_line = f"{PATH_LINE_PREFIX}{hooks / 'prompts'}"
+        note = delivery_note_payload_text()
+        estimated = "\n".join((self_heal, note, path_line, SYNTHETIC_ALWAYS_1_BODY))
+        self.assertGreater(
+            len(SYNTHETIC_ALWAYS_1_BODY.encode("utf-8")),
+            SIZE_BUDGET_UNITS,
+            "合成本文がバイト数で 8,000 を超えない (縮退が発動する前提が成り立たない)",
+        )
+        self.assertLessEqual(
+            len(estimated),
+            SIZE_BUDGET_UNITS,
+            "見積もった payload が文字数でも 8,000 を超える (文字数で計上しても縮退が"
+            "起き、バイト計上の検査として区別できない)",
+        )
+
+    def _assert_synthetic_payload_measured(self, hooks: Path) -> None:
+        """同じ複製の inject-always.sh を UTF-8 locale (文字数で計上) で実行し、
+        組み立てた payload を測る。
+
+        文字数で計上すると縮退しないため、この配送は自己修復指示・配送メモ・参照パスの
+        行・合成本文を含む payload 全体になる。
+        """
         script = hooks / "scripts" / INJECT_ALWAYS_SH.name
         with tempfile.TemporaryDirectory() as tmp_dir:
             full = delivery_part1(tmp_dir, UTF8_LOCALE, script=script)
@@ -731,7 +780,6 @@ class LocaleFallbackDeliveryTests(unittest.TestCase):
             "組み立てた payload が文字数でも 8,000 を超える (文字数で計上しても縮退が起き、"
             "バイト計上の検査として区別できない)",
         )
-        return hooks
 
     def _assert_degraded_to_essential(self, context: str, always_1: Path) -> None:
         """context がバイト計上の二段縮退後の ESSENTIAL のみであること (b)〜(e)。

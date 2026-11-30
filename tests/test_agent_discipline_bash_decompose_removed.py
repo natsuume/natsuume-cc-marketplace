@@ -264,7 +264,11 @@ class LintSubagentSubsetTest(unittest.TestCase):
         )
 
     def test_fails_when_subagent_rules_cannot_be_read(self) -> None:
-        """読めない subagent-rules.md を、マーカー 0 件として通さない。"""
+        """読めない subagent-rules.md を、マーカー 0 件として通さない。
+
+        抽出の grep は読み取りエラーで終了コード 2 になり、チェック 5 はそれを一致なし
+        (終了コード 1) と区別して止める。
+        """
         result = run_lint_with_subagent_rules(
             self.base_subagent_rules(), readable=False
         )
