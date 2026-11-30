@@ -51,7 +51,9 @@
 # ============================================================================
 #
 # 1. 早期判定: ラベル `ai:in-progress` (--confirmed-leftover のときは見ない) か、claim comment
-#    (本文が `🔒 ai:claim ` で始まる comment。--ignore-comment-id の id を除く) があれば撤退する
+#    (本文が `🔒 ai:claim ` で始まる comment。--ignore-comment-id の id を除く) があれば撤退する。
+#    ラベル名は大文字小文字を区別せずに比べる (gh は付与のときに名前を大文字小文字を区別せずに
+#    repo のラベルと照合し、repo に保存された綴りのラベルを付けるため)
 # 2. claim comment を投稿する。本文は次の 1 行:
 #      🔒 ai:claim branch=<branch 名> session=<セッション ID> ts=<UTC ISO 8601>
 #    ts= は `date -u +%Y-%m-%dT%H:%M:%SZ` の形 (例: 2026-10-01T00:00:00Z)

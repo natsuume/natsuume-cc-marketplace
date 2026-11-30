@@ -25,8 +25,9 @@
   (kind ``create_label``。argv がこれと完全に一致しなければ ``unknown`` になるので、``--force``
   の付いた呼び出しや色・説明の違う呼び出しは記録に残る。同じ名前のラベル (大文字小文字を区別
   しない) が repo にあれば、実物の gh と同じく exit 1 で終わる。成功時は stdout に 1 行書く)
-- ``gh issue edit <N> --add-label ai:in-progress`` (kind ``add_label``。repo にラベルが無ければ、
-  実物の gh と同じく ``'ai:in-progress' not found`` で exit 1 になる)
+- ``gh issue edit <N> --add-label ai:in-progress`` (kind ``add_label``。実物の gh と同じく、
+  名前を大文字小文字を区別せずに repo のラベルと照合し、repo に保存された綴りのラベルを issue に
+  付ける。repo にラベルが無ければ ``'ai:in-progress' not found`` で exit 1 になる)
 
 状態ファイルの形式 (``base_state`` が既定値を作る):
 
@@ -61,7 +62,7 @@
   作った場合・作成の失敗・確認の失敗・ラベルがある repo で作成しないこと・先着の確定前に確認も
   作成もしないこと)
 - ``ClaimEarlyRetreatTest``: 早期判定の撤退 (`retreat reason=label` / `existing-claim`、
-  2 ページ目の claim を含む) で投稿しないこと
+  大文字小文字だけが違う名前のラベルと 2 ページ目の claim を含む) で投稿しないこと
 - ``ClaimRaceTest``: 先着判定 (`(created_at, 数値 id)` の辞書順最小、id は数値として比べる、
   `ts=` は使わない、`session=` の完全一致、他ページの claim)。負けたら POST で得た id の
   comment だけを削除して `retreat reason=lost-race`。削除の失敗は exit 2
@@ -103,6 +104,8 @@ BRANCH = "feat/issue-42-add-claim-script"
 SESSION = "session-self"
 OTHER_SESSION = "session-other"
 IN_PROGRESS_LABEL = "ai:in-progress"
+# 大文字小文字だけが `ai:in-progress` と違う名前のラベル。
+MIXED_CASE_LABEL = "AI:In-Progress"
 CLAIM_PREFIX = "🔒 ai:claim "
 
 # POST で作る comment の既定の id と created_at。
@@ -285,9 +288,17 @@ def paginated_output(state, items):
     return "".join(json.dumps(page, ensure_ascii=False) for page in pages(state, items))
 
 
+def repo_label_named(state, name):
+    """repo のラベルのうち、名前が name と大文字小文字を区別せずに一致するものの保存された
+    綴りを返す (無ければ None)。GitHub のラベル名は大文字小文字を区別しない。"""
+    for label in state["repo_labels"]:
+        if label.lower() == name.lower():
+            return label
+    return None
+
+
 def repo_has_label(state, name):
-    """GitHub のラベル名は大文字小文字を区別しない。"""
-    return any(label.lower() == name.lower() for label in state["repo_labels"])
+    return repo_label_named(state, name) is not None
 
 
 def main():
@@ -364,12 +375,14 @@ def main():
             sys.stderr.write("fake gh: HTTP 404: Not Found\n")
     elif kind == "add_label":
         url = "https://github.com/owner/repo/issues/" + str(state["issue"])
-        if not repo_has_label(state, LABEL):
+        stored = repo_label_named(state, LABEL)
+        if stored is None:
             code = 1
             sys.stderr.write(f"failed to update {url}: '{LABEL}' not found\n")
         else:
-            if LABEL not in state["labels"]:
-                state["labels"].append(LABEL)
+            # 実物の gh は名前を大文字小文字を区別せずに照合し、repo の既存のラベルを付ける。
+            if all(label.lower() != stored.lower() for label in state["labels"]):
+                state["labels"].append(stored)
             output = url
 
     save_state(state)
@@ -782,17 +795,18 @@ class ClaimLabelCreationTest(ClaimIssueScriptTestCase):
     def test_existing_label_is_not_created(self) -> None:
         """repo にラベルがあれば作成を試みず、付けて `claimed comment_id=<id>` を返す。大文字
         小文字だけが違う名前のラベルも、あるものとして扱う (GitHub のラベル名は大文字小文字を
-        区別しない)。"""
+        区別しない)。issue には repo に保存された綴りのラベルが付く。"""
         cases = {
-            "同じ名前": [IN_PROGRESS_LABEL],
-            "大文字小文字だけが違う名前": ["P2", "AI:In-Progress"],
+            "同じ名前": ([IN_PROGRESS_LABEL], IN_PROGRESS_LABEL),
+            "大文字小文字だけが違う名前": (["P2", MIXED_CASE_LABEL], MIXED_CASE_LABEL),
         }
-        for case, repo_labels in cases.items():
+        for case, (repo_labels, attached) in cases.items():
             with self.subTest(case=case):
                 run = self.run_claim(base_state(repo_labels=repo_labels))
                 self.assert_claimed(run)
                 self.assert_checked_then_added(run)
                 self.assert_not_created(run)
+                self.assertEqual([attached], run.state["labels"], run.describe())
 
     def test_label_on_a_later_page_is_found(self) -> None:
         """repo のラベルが複数ページに分かれ、`ai:in-progress` が 2 ページ目にあっても作成しない。"""
@@ -865,6 +879,15 @@ class ClaimEarlyRetreatTest(ClaimIssueScriptTestCase):
         self.assert_retreat(run, "label")
         self.assert_no_writes(run)
         self.assertTrue(run.gh_calls("get_issue"), run.describe())
+
+    def test_mixed_case_in_progress_label_retreats(self) -> None:
+        """issue のラベルの照合も大文字小文字を区別しない。repo のラベルが `AI:In-Progress` の
+        ように大文字小文字だけ違う名前で、それが issue に付いていれば `retreat reason=label` で
+        撤退し、投稿しない。"""
+        state = base_state(repo_labels=[MIXED_CASE_LABEL], labels=[MIXED_CASE_LABEL])
+        run = self.run_claim(state)
+        self.assert_retreat(run, "label")
+        self.assert_no_writes(run)
 
     def test_existing_claim_retreats(self) -> None:
         """他 session の claim comment があれば `retreat reason=existing-claim` で撤退し、
