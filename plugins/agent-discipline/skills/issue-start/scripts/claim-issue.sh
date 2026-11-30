@@ -51,7 +51,9 @@
 # ============================================================================
 #
 # 1. 早期判定: ラベル `ai:in-progress` (--confirmed-leftover のときは見ない) か、claim comment
-#    (本文が `🔒 ai:claim ` で始まる comment。--ignore-comment-id の id を除く) があれば撤退する
+#    (本文が `🔒 ai:claim ` で始まる comment。--ignore-comment-id の id を除く) があれば撤退する。
+#    ラベル名は大文字小文字を区別せずに比べる (gh は付与のときに名前を大文字小文字を区別せずに
+#    repo のラベルと照合し、repo に保存された綴りのラベルを付けるため)
 # 2. claim comment を投稿する。本文は次の 1 行:
 #      🔒 ai:claim branch=<branch 名> session=<セッション ID> ts=<UTC ISO 8601>
 #    ts= は `date -u +%Y-%m-%dT%H:%M:%SZ` の形 (例: 2026-10-01T00:00:00Z)
@@ -63,7 +65,15 @@
 #    - 先着が自分でなければ、POST の応答で得た id の comment だけを削除して撤退する
 #      (`session=` で探し直して削除しない。--ignore-comment-id で除いた自分の session の
 #      claim を消さないため)
-# 5. 先着が自分なら、ラベル `ai:in-progress` を付ける
+# 5. 先着が自分なら、ラベル `ai:in-progress` を付ける。付ける前に repo のラベルを全件取得し、
+#    同じ名前のラベル (GitHub のラベル名は大文字小文字を区別しないので、比較も区別しない) が
+#    無ければ、名前 `ai:in-progress`・色 `1D76DB`・説明「AI session が着手中」で作る。すでに
+#    あるラベルの色と説明は変えない (`gh label create` に `--force` を付けない)
+#    - 作成が失敗しても付与に進み、結果は付与の成否で決める。失敗の理由を gh のメッセージで
+#      見分けない: 別 session が先に作っていた (「すでにある」) なら付与は成功し、権限不足など
+#      でラベルが無いままなら付与も失敗して `label=failed` になる
+#    - repo のラベルの取得が失敗したら (非ゼロ終了・ページ取得不能・JSON として読めない応答)、
+#      作成をせずに付与だけを試みる
 #
 # ============================================================================
 # 境界・異常系
@@ -79,6 +89,8 @@
 #   せず exit 2。投稿済みの自分の claim は削除しない (ユーザーが状態を確認できるように残す)
 # - step 4 の取得結果に自分の claim が無い → 確保を確定せず exit 2 (削除しない)
 # - 先着判定で負けた後、自分の claim の削除が失敗 → exit 2 (撤退扱いにしない)
+# - step 5 の repo のラベルの取得の失敗 → 作成をせずに付与だけを試みる
+# - step 5 のラベルの作成の失敗 → 付与に進む (結果は付与の成否で決まる)
 # - ラベル付与の失敗 → 確保として exit 0、stdout は `claimed comment_id=<id> label=failed`
 #   (確保は claim comment の先着で決まり、ラベルは人間向けの目印のため)
 #
@@ -88,7 +100,7 @@
 #
 # `{owner}` / `{repo}` は gh が current repository から解決する。<N> は issue 番号。
 #
-# - ラベルの取得:
+# - issue のラベルの取得 (step 1):
 #     gh api 'repos/{owner}/{repo}/issues/<N>'
 #   (応答の `.labels[].name`)
 # - comment の全件取得 (早期判定と先着判定の両方):
@@ -101,6 +113,11 @@
 #   (応答の `.id` と `.created_at` を使う)
 # - 先着判定で負けたときの削除:
 #     gh api -X DELETE 'repos/{owner}/{repo}/issues/comments/<id>'
+# - repo のラベルの全件取得 (step 5):
+#     gh api --paginate 'repos/{owner}/{repo}/labels?per_page=100'
+#   (応答の `.[].name`。ページの結合と取得の失敗の扱いは comment の全件取得と同じ)
+# - ラベルの作成 (step 5):
+#     gh label create ai:in-progress --color 1D76DB --description 'AI session が着手中'
 # - ラベルの付与:
 #     gh issue edit <N> --add-label ai:in-progress
 # - 待機: sleep 3 (PATH 上の sleep)
@@ -115,6 +132,9 @@
 # 依存する date / sed / grep のオプションを使わない。
 
 IN_PROGRESS_LABEL="ai:in-progress"
+# repo にラベルが無いときに作るラベルの色と説明。
+IN_PROGRESS_LABEL_COLOR="1D76DB"
+IN_PROGRESS_LABEL_DESCRIPTION="AI session が着手中"
 CLAIM_PREFIX="🔒 ai:claim "
 
 # 結果を 1 行書いて終わる。$1 = stdout の行、$2 = exit code。
@@ -201,31 +221,48 @@ command -v jq >/dev/null 2>&1 || stop missing-jq
 # GitHub からの取得と JSON の処理
 # ----------------------------------------------------------------------------
 
-# ラベル `ai:in-progress` が付いていれば true、無ければ false を書く。取得の失敗・読めない応答
-# では 1 を返す。
+# issue にラベル `ai:in-progress` が付いていれば true、無ければ false を書く。ラベル名は大文字
+# 小文字を区別せずに比べる。取得の失敗・読めない応答では 1 を返す。
 fetch_has_in_progress_label() {
   local response
   response=$(gh api "repos/{owner}/{repo}/issues/$ISSUE") || return 1
   printf '%s' "$response" | jq -r --arg label "$IN_PROGRESS_LABEL" '
-    if type == "object" and (.labels | type) == "array"
-    then any(.labels[]; .name? == $label)
-    else error("labels が読めない")
-    end
+    ($label | ascii_downcase) as $wanted
+    | if type == "object" and (.labels | type) == "array"
+      then any(.labels[]; (objects | .name | strings | ascii_downcase) == $wanted)
+      else error("labels が読めない")
+      end
   ' 2>/dev/null
 }
 
-# comment の全件を 1 つの JSON 配列として書く。gh はページごとの JSON 配列を連続して出力する
-# ので、jq -s で読み込んで結合する。取得の失敗 (非ゼロ終了) と読めない応答 (空の出力・配列で
-# ない値を含む出力) では 1 を返す。gh が途中までの出力で非ゼロ終了した場合も失敗として扱う。
-fetch_all_comments() {
+# $1 の endpoint の一覧を全ページ取得し、1 つの JSON 配列として書く。gh はページごとの JSON
+# 配列を連続して出力するので、jq -s で読み込んで結合する。取得の失敗 (非ゼロ終了) と読めない
+# 応答 (空の出力・配列でない値を含む出力) では 1 を返す。gh が途中までの出力で非ゼロ終了した
+# 場合も失敗として扱う。
+fetch_all_pages() {
   local response
-  response=$(gh api --paginate "repos/{owner}/{repo}/issues/$ISSUE/comments?per_page=100") \
-    || return 1
+  response=$(gh api --paginate "$1") || return 1
   printf '%s' "$response" | jq -s -c '
     if length > 0 and all(.[]; type == "array")
     then add // []
     else error("ページの配列の列ではない")
     end
+  ' 2>/dev/null
+}
+
+# comment の全件を 1 つの JSON 配列として書く。失敗の扱いは fetch_all_pages と同じ。
+fetch_all_comments() {
+  fetch_all_pages "repos/{owner}/{repo}/issues/$ISSUE/comments?per_page=100"
+}
+
+# repo にラベル `ai:in-progress` があれば true、無ければ false を書く。GitHub のラベル名は
+# 大文字小文字を区別しないので、比較も区別しない。取得の失敗・読めない応答では 1 を返す。
+fetch_repo_has_in_progress_label() {
+  local labels
+  labels=$(fetch_all_pages "repos/{owner}/{repo}/labels?per_page=100") || return 1
+  printf '%s' "$labels" | jq -r --arg label "$IN_PROGRESS_LABEL" '
+    ($label | ascii_downcase) as $wanted
+    | any(.[]; (objects | .name | strings | ascii_downcase) == $wanted)
   ' 2>/dev/null
 }
 
@@ -323,6 +360,14 @@ esac
 # ----------------------------------------------------------------------------
 # step 5: ラベル付与
 # ----------------------------------------------------------------------------
+
+# repo にラベルが無ければ作る。取得に失敗したら (true / false 以外) 作成をせずに付与だけを
+# 試みる。作成の失敗は理由を問わず無視して付与に進み、結果は付与の成否で決める。
+REPO_HAS_LABEL=$(fetch_repo_has_in_progress_label) || REPO_HAS_LABEL=""
+if [ "$REPO_HAS_LABEL" = "false" ]; then
+  gh label create "$IN_PROGRESS_LABEL" --color "$IN_PROGRESS_LABEL_COLOR" \
+    --description "$IN_PROGRESS_LABEL_DESCRIPTION" >/dev/null || :
+fi
 
 if gh issue edit "$ISSUE" --add-label "$IN_PROGRESS_LABEL" >/dev/null; then
   finish "claimed comment_id=$POSTED_ID" 0
