@@ -130,6 +130,9 @@
 # 依存する date / sed / grep のオプションを使わない。
 
 IN_PROGRESS_LABEL="ai:in-progress"
+# repo にラベルが無いときに作るラベルの色と説明。
+IN_PROGRESS_LABEL_COLOR="1D76DB"
+IN_PROGRESS_LABEL_DESCRIPTION="AI session が着手中"
 CLAIM_PREFIX="🔒 ai:claim "
 
 # 結果を 1 行書いて終わる。$1 = stdout の行、$2 = exit code。
@@ -229,18 +232,34 @@ fetch_has_in_progress_label() {
   ' 2>/dev/null
 }
 
-# comment の全件を 1 つの JSON 配列として書く。gh はページごとの JSON 配列を連続して出力する
-# ので、jq -s で読み込んで結合する。取得の失敗 (非ゼロ終了) と読めない応答 (空の出力・配列で
-# ない値を含む出力) では 1 を返す。gh が途中までの出力で非ゼロ終了した場合も失敗として扱う。
-fetch_all_comments() {
+# $1 の endpoint の一覧を全ページ取得し、1 つの JSON 配列として書く。gh はページごとの JSON
+# 配列を連続して出力するので、jq -s で読み込んで結合する。取得の失敗 (非ゼロ終了) と読めない
+# 応答 (空の出力・配列でない値を含む出力) では 1 を返す。gh が途中までの出力で非ゼロ終了した
+# 場合も失敗として扱う。
+fetch_all_pages() {
   local response
-  response=$(gh api --paginate "repos/{owner}/{repo}/issues/$ISSUE/comments?per_page=100") \
-    || return 1
+  response=$(gh api --paginate "$1") || return 1
   printf '%s' "$response" | jq -s -c '
     if length > 0 and all(.[]; type == "array")
     then add // []
     else error("ページの配列の列ではない")
     end
+  ' 2>/dev/null
+}
+
+# comment の全件を 1 つの JSON 配列として書く。失敗の扱いは fetch_all_pages と同じ。
+fetch_all_comments() {
+  fetch_all_pages "repos/{owner}/{repo}/issues/$ISSUE/comments?per_page=100"
+}
+
+# repo にラベル `ai:in-progress` があれば true、無ければ false を書く。GitHub のラベル名は
+# 大文字小文字を区別しないので、比較も区別しない。取得の失敗・読めない応答では 1 を返す。
+fetch_repo_has_in_progress_label() {
+  local labels
+  labels=$(fetch_all_pages "repos/{owner}/{repo}/labels?per_page=100") || return 1
+  printf '%s' "$labels" | jq -r --arg label "$IN_PROGRESS_LABEL" '
+    ($label | ascii_downcase) as $wanted
+    | any(.[]; (objects | .name | strings | ascii_downcase) == $wanted)
   ' 2>/dev/null
 }
 
@@ -338,6 +357,14 @@ esac
 # ----------------------------------------------------------------------------
 # step 5: ラベル付与
 # ----------------------------------------------------------------------------
+
+# repo にラベルが無ければ作る。取得に失敗したら (true / false 以外) 作成をせずに付与だけを
+# 試みる。作成の失敗は理由を問わず無視して付与に進み、結果は付与の成否で決める。
+REPO_HAS_LABEL=$(fetch_repo_has_in_progress_label) || REPO_HAS_LABEL=""
+if [ "$REPO_HAS_LABEL" = "false" ]; then
+  gh label create "$IN_PROGRESS_LABEL" --color "$IN_PROGRESS_LABEL_COLOR" \
+    --description "$IN_PROGRESS_LABEL_DESCRIPTION" >/dev/null || :
+fi
 
 if gh issue edit "$ISSUE" --add-label "$IN_PROGRESS_LABEL" >/dev/null; then
   finish "claimed comment_id=$POSTED_ID" 0
