@@ -34,7 +34,7 @@ claude plugin install git-guardrails@natsuume-plugins
 | [ui-discipline](#ui-discipline) | 0.6.0 | UI 実装の 3 規律を SessionStart / SubagentStart で常時注入し、残り 7 規律の本文と具体例を ui-patterns Skill が提供するプラグイン |
 | [natsuume-writing](#natsuume-writing) | 0.14.0 | natsuume の文体規則でテックブログ・技術書・社内技術文書の執筆を支援し、文章作成一般のルールを成果物の日本語の文章すべてに適用するプラグイン |
 | [cross-model-advisor](#cross-model-advisor) | 6.0.1 | Codex を advisor として相談し、Codex rescue / review / advisor を role 固有 runner subagent に閉じ込めて追跡喪失から復旧する。codex-advisor-runner が review cadence checkpoint の attestation footer を発行する (要 openai-codex plugin + Codex CLI) |
-| [antigravity-advisor](#antigravity-advisor) | 0.1.0 | Antigravity CLI (agy) を read-only の advisor として相談する `/antigravity-advisor:consult` Skill と、agy を git の work tree の外の空のディレクトリで 1 回起動して助言を返す runner subagent を提供するプラグイン (要 agy CLI + jq) |
+| [antigravity-advisor](#antigravity-advisor) | 0.2.0 | Antigravity CLI (agy) を read-only の advisor として相談する `/antigravity-advisor:consult` Skill、agy を git の work tree の外の空のディレクトリで 1 回起動して助言を返す runner subagent、相談の規律を main session と subagent に注入する hook を提供するプラグイン (要 agy CLI + jq) |
 | [pre-merge-antigravity-review](#pre-merge-antigravity-review) | 0.1.0 | merge 前に current branch の PR の merge-base..HEAD の差分を Antigravity CLI (agy) で read-only でレビューし、parent-safe な report を返す runner subagent を提供するプラグイン (要 agy CLI + jq + gh) |
 | [rate-limit](#rate-limit) | 0.5.5 | Claude 自身がサブスクリプション usage limit (5h/週次の使用率と reset 時刻) を自律取得する `/rate-limit:status` Skill と、codex (OpenAI) の rate limit (週次枠使用率・reset 時刻) を取得する `/rate-limit:codex-status` Skill を提供するプラグイン。`/rate-limit:setup` で statusline キャッシュ連携を登録する |
 | [antigravity-rate-limit](#antigravity-rate-limit) | 0.1.2 | Antigravity CLI (agy) の利用枠 (モデルのグループごとの週次枠・5 時間枠の残り割合と reset 時刻) を取得する `/antigravity-rate-limit:status` Skill を提供するプラグイン。`--max-used-percent <N>` で閾値判定する |
@@ -411,9 +411,18 @@ Antigravity CLI (`agy`) を read-only の助言役 (advisor) として相談す�
 
 wrapper は agy を `--output-format json` で起動し、応答の JSON の `status`・`denied_actions`・`response` を検査します。model は agy の既定を使い、環境変数 `ANTIGRAVITY_ADVISOR_MODEL` が設定されているときだけ `--model` に渡します。read-only は 2 段で守ります。agy はリポジトリの中で起動するとそのリポジトリの `.agents/` の hook・MCP・rules を読み込むため、wrapper は git の work tree の外の空のディレクトリを agy の cwd にし、リポジトリのファイルを絶対パスで読ませます。あわせて `--settings` でセッション限定の権限設定を渡し、ファイルの書き込み・shell の実行・MCP・URL の取得を権限のレベルで拒否します。加えて、cwd が git の work tree 内なら、wrapper が agy の実行前後の `.git` の設定・hook・info、HEAD・ref、working tree の内容を比較し、変化していれば失敗にします。`--mode plan` は権限の境界ではありません。agy の読み取りはローカルのどのファイルにも及び、global の `~/.gemini/config` の設定は効きます。
 
-助言はフラットに扱い、採否と理由を明示します。コード差分の finding を得る用途には使わず、設計・仕様の決定はユーザーの専権事項のままです。相談に失敗した場合は相談なしで作業を続け、理由を作業報告に含めます。hook と SessionStart の常時注入は持ちません。wrapper の終了コードの契約と read-only の保証の範囲は [plugins/antigravity-advisor/README.md](plugins/antigravity-advisor/README.md) を参照してください。
+いつ相談するかは、SessionStart hook がメインセッションに注入する規律で指示します。相談を検討する岐路は、実質的な作業の前・完了を宣言する前・行き詰まったとき・方針転換を検討するときの 4 つです。規律に従った相談はユーザーへの確認なしに起き、request の本文と agy が読んだファイルの内容が model の提供元に送られます。subagent には SubagentStart hook が簡約した規律を注入します。subagent は、委任指示が antigravity-advisor の使用を明示的に許可した場合だけ、相談 request を組み立てて親へ返します。agy・wrapper・runner は自分では起動しません。
+
+助言はフラットに扱い、採否と理由を明示します。コード差分の finding を得る用途には使わず、設計・仕様の決定はユーザーの専権事項のままです。相談に失敗した場合は相談なしで作業を続け、理由を作業報告に含めます。wrapper の終了コードの契約と read-only の保証の範囲は [plugins/antigravity-advisor/README.md](plugins/antigravity-advisor/README.md) を参照してください。
 
 ### 機能
+
+#### Hooks
+
+| Hook 名 | イベント | 説明 |
+|---------|---------|------|
+| `inject-antigravity-rules` | SessionStart | メインセッション向けの相談のタイミング・助言の扱い・境界・runner の起動の規律を `additionalContext` として注入する |
+| `inject-antigravity-rules-subagent` | SubagentStart | 全 subagent に、使用許可の条件と、相談 request を親へ返す規律を注入する |
 
 #### Skills
 
@@ -433,7 +442,7 @@ Antigravity CLI (`agy`) とログイン、`jq` (必須)、`git` (working tree �
 
 ### キーワード
 
-`antigravity` `agy` `advisor` `second-opinion` `skill` `gemini`
+`antigravity` `agy` `advisor` `second-opinion` `hook` `skill` `gemini`
 
 ---
 
