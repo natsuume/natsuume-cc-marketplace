@@ -214,8 +214,9 @@
 #      検査しない)。
 #   4. 対象ファイルは pre-flight の存在チェック対象に加え、見つからなければ fail-closed
 #      (exit 1) とする。 抽出の grep は単独で実行して終了コードを確かめ、 一致なし (1) だけを
-#      2. のマーカー 0 件として扱う。 読み取りエラー等で 2 以上になった場合は fail-closed
-#      (exit 1) とする (読み取りエラーを 2. のマーカー 0 件と取り違えて pass しないため)。
+#      2. のマーカー 0 件として扱う。 読み取りエラー等で 2 以上になった場合と、 一致した後に
+#      ID を取り出せない場合は fail-closed (exit 1) とする (これらを 2. のマーカー 0 件と
+#      取り違えて pass しないため)。
 #   5. チェック 1〜3 の挙動には影響しない (共有するのは RULE_MARKER_PATTERN・
 #      marker_lines_to_rule_ids と WORKDIR、 チェック 1 の ids_always.txt のみ)。
 #
@@ -588,12 +589,16 @@ if [ "$subagent_grep_status" -gt 1 ]; then
   echo "ERROR: $SUBAGENT_MD から rule ID を抽出できません (grep の終了コード $subagent_grep_status)。ファイルの権限と読み取りエラーを確認してください。" >&2
   exit 1
 fi
-marker_lines_to_rule_ids < "$WORKDIR/markers_subagent.txt" > "$WORKDIR/ids_subagent.txt"
-
-if [ ! -s "$WORKDIR/ids_subagent.txt" ]; then
-  # マーカーが 1 件も無い場合は、検査する ID が無いものとして pass する。
+if [ "$subagent_grep_status" -eq 1 ]; then
+  # grep の一致なし (1) の場合だけ、検査する ID が無いものとして pass する。
   echo "OK: $SUBAGENT_MD に <!-- rule:<id> --> 形式のマーカーが無いため、検査する rule ID はありません"
 else
+  # 一致した後に ID を取り出せない場合 (整形の失敗等) は、マーカー 0 件と取り違えずに止める。
+  marker_lines_to_rule_ids < "$WORKDIR/markers_subagent.txt" > "$WORKDIR/ids_subagent.txt"
+  if [ ! -s "$WORKDIR/ids_subagent.txt" ]; then
+    echo "ERROR: $SUBAGENT_MD の <!-- rule:<id> --> マーカーから rule ID を取り出せません。" >&2
+    exit 1
+  fi
   # always-{1,2,3}.md の ID 集合の和集合 (チェック 1 で抽出・重複検査済みの
   # ids_always.txt) に対する片方向の包含検査。comm -23 (sorted 前提) で
   # 「subagent 側にのみ存在する ID」を取り出す。marker_lines_to_rule_ids は sort 済みの
