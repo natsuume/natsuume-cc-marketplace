@@ -14,10 +14,10 @@ Claude Code に「個人の開発スタイル」を一括で適用するため�
 | レイヤ | 配送経路 | inject 条件 | 内容 |
 |---|---|---|---|
 | **物理層 (Bash 分解)** | `SessionStart` (inject-always.sh、`always-1.md` の part 1/3) | 常時 | Bash コマンドを最小粒度に分解して PreToolUse hook の取りこぼしを防ぐ |
-| **before 系** | `SessionStart` (inject-always.sh、part 1/3: 設計 / 仕様の事前壁打ち) + `UserPromptSubmit` (inject-rules-part.sh 2、part 2/3: issue / PR 関連) | 常時 (part 2/3 は session 内初回のプロンプト処理時) | 設計 / 仕様の事前壁打ち + 「思考は自由、 成果物への固定化は要承認」 非対称ルール (2.1) + 自己検知トリガー / 名指し禁止表現、 issue 起票時の `AskUserQuestion` 詳細化 + 起票直前 / pick up 時の self-check + 過去 session 独断の遡及検出 (3.1 / 3.2 で PR / plan / commit にも適用)、 並列粒度 + sub-issue + `#N` 相互参照、 PR closing keyword 規約 |
+| **before 系** | `SessionStart` (inject-always.sh、part 1/3: 設計 / 仕様の事前壁打ち) + `UserPromptSubmit` (inject-rules-part.sh 2、part 2/3: issue / PR 関連) | 常時 (part 2/3 は session 内初回のプロンプト処理時) | 設計 / 仕様の事前壁打ち + 「思考は自由、 成果物への固定化は要承認」 非対称ルール (2.1) + 自己検知トリガー / 名指し禁止表現、 issue 起票時の `AskUserQuestion` 詳細化 + 起票直前 / pick up 時の self-check + 過去 session 独断の遡及検出 (3.1 / 3.2 で PR / plan / commit にも適用)、 並列粒度 + sub-issue + `#N` 相互参照 |
 | **during 系** | `UserPromptSubmit` (inject-rules-part.sh 2、part 2/3) | 常時 (`permission_mode` 非依存、session 内初回のプロンプト処理時) | 実装は自走、 設計 / 仕様 (= issue 起票時の壁打ちで決まっているはずの内容) の再確認では止まらない。 ただし issue 未明記の要件発見 / 大きな後戻り判断では止まる |
 | **排他系** | `UserPromptSubmit` (inject-rules-part.sh 3、part 3/3) | 常時 (`permission_mode` 非依存、session 内初回のプロンプト処理時) | 連続 issue 解決フロー (例: `/goal`) や並列 session 下で同 issue への重複着手を防ぐ。 claim 用のスクリプト (`skills/issue-start/scripts/claim-issue.sh`) が claim comment の先着判定 (GitHub が付与する `created_at` + 数値 comment id の辞書順) で確保を確定し、 常時注入ルールはスクリプトの呼び出し方と exit code ごとの対応を配送する。 claim comment 本文の `session=<セッションID>` により誰の claim かを識別する (`session=` を持たない claim は自分のものと確認できないため他 session 扱いで削除禁止) |
-| **作業手順系** | `UserPromptSubmit` (inject-rules-part.sh 2 / inject-rules-part.sh 3) | 常時 (session 内初回のプロンプト処理時) | ユーザへの質問は `AskUserQuestion` で行う (part 3/3)、 軽微な修正を除き spec-first 2 段階 (Phase A: テスト / 設計骨格 → Phase B: 実装本体) で進める (part 3/3)、 説明文書には現在の内容のみを書き経緯を書かない (part 2/3) |
+| **作業手順系** | `UserPromptSubmit` (inject-rules-part.sh 3、part 3/3) | 常時 (session 内初回のプロンプト処理時) | ユーザへの質問は `AskUserQuestion` で行う、 軽微な修正を除き spec-first 2 段階 (Phase A: テスト / 設計骨格 → Phase B: 実装本体) で進める |
 | **分割配送** | `SessionStart` (inject-always.sh、part 1 のみ) + `UserPromptSubmit` (inject-rules-part.sh × 2 / inject-discipline.sh) | 常時 (UserPromptSubmit 側の各要素は session ごとに at-most-once) | 常時ルールと分業規律は、メインセッションのモデルに依らず同じ 1 版を配送する。SessionStart で常時ルールの part 1 (`always-1.md`) のみ注入し、残りの part (`always-2.md` / `always-3.md`) と分業規律 (`discipline.md`) は UserPromptSubmit の最初のプロンプト処理時に別要素として個別配送する (1 要素の `additionalContext` を 8K 字以下に保つための分割)。UserPromptSubmit 側の各要素は配送済みマーカーで 1 度だけ配送し、SessionStart のたびにマーカーをリセットして再配送する |
 | **検知系 (gh issue/pr body)** | `PreToolUse` (hooks.json inline `type: agent` 4 entries) | `gh issue create` / `gh issue edit` / `gh pr create` / `gh pr edit` の literal head にだけ反応し、非該当 Bash では model を起動しない | 誘導層 (before 系 2.1 / 3.1) の禁止表現を semantic 判定し違反時 block。`gh pr create` だけ closing keyword も検証する。claude-sonnet-5-5 pin |
 | **after 系** | `UserPromptSubmit` (inject-auto.sh) | `permission_mode == "auto"` | 変更が一段落したら commit → push → PR 作成 → (4 条件 hard gate を満たしたら) マージまで自走 |
@@ -55,7 +55,7 @@ claude plugin install agent-discipline@natsuume-plugins
 **動作**:
 
 - 全 subagent の起動時に `hooks/prompts/subagent-rules.md` の本文を `additionalContext` として注入する。モデル判定・agent_type 分岐を持たない静的注入
-- 注入内容は 5 規律: bash-decompose (always-1.md と同一 rule ID。subagent の Bash もメインセッションと同じ PreToolUse hook を通るため) / 報告の事実性 / 副作用操作の default-deny / エスカレーション定型 (発動条件 4 点 + 返却フォーマット 5 点) / 説明は常に最新の内容のみ (always-2.md と同一 rule ID の comment-currency。subagent も説明文書を編集するため)
+- 注入内容は 4 規律: bash-decompose (always-1.md と同一 rule ID。subagent の Bash もメインセッションと同じ PreToolUse hook を通るため) / 報告の事実性 / 副作用操作の default-deny / エスカレーション定型 (発動条件 4 点 + 返却フォーマット 5 点)
 - `jq` 不在 / prompt ファイル欠落・空の場合は無音 `exit 0` (フェイルセーフ)。subagent-rules.md の rule ID 整合は `lint-prompt-sync.sh` チェック 5 (サブセット検査) が CI で担保する
 
 #### inject-always
@@ -74,18 +74,16 @@ claude plugin install agent-discipline@natsuume-plugins
 - 入力 JSON から `hook_event_name` を読み取り `hookSpecificOutput.hookEventName` に同じ値を設定 (誤った既定値で別 event の文脈に誘導しないため)
 - `jq` 不在 / 不正 JSON 入力 / `hook_event_name` が空 / `always-1.md` が読めない・空の場合はすべて無音 `exit 0` (フェイルセーフ)。`delivery-note.md` が読めない場合は delivery-note 無しで part 1 本文のみ注入する (ペイロード単位の fail-open)
 
-**注入内容の要約** (`always-{1,2,3}.md` の和集合のルール ID、書式は「常時適用ルールの書式」参照。part 1 = ルール 1〜2、part 2 = ルール 3〜6 と 10、part 3 = ルール 7〜9):
+**注入内容の要約** (`always-{1,2,3}.md` の和集合のルール ID、書式は「常時適用ルールの書式」参照。part 1 = `bash-decompose` / `design-approval`、part 2 = `issue-body` / `issue-granularity` / `autonomy-boundary`、part 3 = `issue-claim` / `ask-user-question` / `tdd-two-phase`):
 
 1. **Bash コマンド分解** (物理層、`rule:bash-decompose`): `&&` / `||` / `;` / `&` / `$(...)` / バッククォート / `eval` / `sh -c` / `xargs` / `find -exec` を分解対象、パイプライン `|` は単一論理操作のみ許容、`cd $dir && cmd` やトランザクション的合成は例外
 2. **設計 / 仕様検討の事前明確化** (`rule:design-approval`): スコープ / 要件 / 受入基準 / I/O 契約 / 公開命名などの後戻りコストが大きい判断は `AskUserQuestion` で事前に詰める。軽微な実装判断は対象外。「思考は自由、成果物への固定化は要承認」非対称ルール: 検討段階での複数案比較・推奨思考は許容するが、結論を issue body / PR 説明 / plan / commit に書き出す前に必ず `AskUserQuestion` を通す
 3. **issue 起票時の詳細化** (`rule:issue-body`): 実装時に判断が発生しないよう `AskUserQuestion` で詳細化。起票内容は **issue body に全埋め込み** (補助 file には書かない)。issue body は「ユーザが承認した契約書」と捉え、起票直前 / pick up 時の self-check + 遡及適用で独断 leak を塞ぐ。PR 説明 / plan / commit にも同じ禁止表現規律を拡張
 4. **issue の粒度と関係性** (`rule:issue-granularity`): 独立して並列作業できる粒度で起票、大きい場合は sub-issues 分割。関係性は (a) sub-issue 親子リンク + (b) `#N` 相互参照を併用
-5. **PR 作成時の closing keyword** (`rule:closing-keyword`): 完全解決時のみ PR body に `Closes #N` を書く。closing keyword は default branch 向け PR でのみ機能する。部分対応では `Refs #N` / `Part of #N` に切替
-6. **自律作業中の判断境界** (`rule:autonomy-boundary`): 実装は自走、設計 / 仕様 (= issue で決まっているはずの内容) は再確認しない。ただし issue 未明記の要件発見 / 大きな後戻り判断では止まる
-7. **連続 issue 解決時の排他制御** (`rule:issue-claim`): `/goal` 等の並列 session フロー向け。issue-start skill セクション 1.1 の手順で branch 名を決め (既存の branch があればその名前を使う。候補が複数・命名規約違反・探索失敗ならスクリプトを実行せず停止する)、claim 用のスクリプト `claim-issue.sh` を実行する。スクリプトは (a) `ai:in-progress` ラベル / claim comment の早期判定、(b) claim comment 投稿 (`session=<セッションID>` で自他判別)、(c) 3 秒待機 + REST issue comments の全ページ再取得 + `(created_at, 数値 id)` の辞書順比較による先着判定 (負けたら自分の claim を削除、取得失敗・自分の claim が無い場合は停止する fail-closed)、(d) 先着と確認できた時点で確保を確定してラベル付与 (リポジトリにラベルが無ければ作ってから付ける)、を行い、exit code (0 = 確保 / 1 = 撤退 / 2 = 停止) を返す。exit 0 なら (e) 作業 branch の用意 (同名 branch が無ければ最新の default branch から作成、あれば switch して再開し、local と remote が分岐していれば停止して報告) に進み、exit 1 なら撤退して 1 行報告し、exit 2 なら停止して報告する。ユーザのメッセージまたは handoff の文書が issue 番号か branch 名を挙げて継続を指示した場合 (明示指示) だけ、(a)〜(d) を経ずに (e) から再開する。確保後の着手中断では自分の claim comment だけを削除し、branch・draft PR・ラベルは再開のために残す
-8. **AskUserQuestion の必須化** (`rule:ask-user-question`): ユーザへの質問・確認・判断伺い・すり合わせは自由文で turn を終えず必ず `AskUserQuestion` を発行する
-9. **spec-first 2 段階の開発手順** (`rule:tdd-two-phase`): 軽微な修正を除き、実装は Phase A (テストがある場合は失敗するテスト + 設計骨格、テスト不能な成果物では設計記述 commit に置換) → pre-push-review のレビュー通過 → draft PR → Phase B (実装本体) → ready 化、の 2 段階で進める。正典 TDD ではなく実行可能仕様の先行固定 (spec-first) であり、局所定義・評価基準の詳細は issue-start skill が持つ
-10. **説明は常に最新の内容のみ** (`rule:comment-currency`、part 2/3 に含まれる): コードコメント・docstring・README 等の説明文書には現在の内容のみを書き、版数・issue/PR 番号による過去の変更の記述や旧実装の説明を書かない。履歴は commit message・PR 説明・issue に置く。新規作成・意味変更した説明ブロックにだけ適用し (touch-time)、指示のない一括清掃は行わない
+5. **自律作業中の判断境界** (`rule:autonomy-boundary`): 実装は自走、設計 / 仕様 (= issue で決まっているはずの内容) は再確認しない。ただし issue 未明記の要件発見 / 大きな後戻り判断では止まる
+6. **連続 issue 解決時の排他制御** (`rule:issue-claim`): `/goal` 等の並列 session フロー向け。issue-start skill セクション 1.1 の手順で branch 名を決め (既存の branch があればその名前を使う。候補が複数・命名規約違反・探索失敗ならスクリプトを実行せず停止する)、claim 用のスクリプト `claim-issue.sh` を実行する。スクリプトは (a) `ai:in-progress` ラベル / claim comment の早期判定、(b) claim comment 投稿 (`session=<セッションID>` で自他判別)、(c) 3 秒待機 + REST issue comments の全ページ再取得 + `(created_at, 数値 id)` の辞書順比較による先着判定 (負けたら自分の claim を削除、取得失敗・自分の claim が無い場合は停止する fail-closed)、(d) 先着と確認できた時点で確保を確定してラベル付与 (リポジトリにラベルが無ければ作ってから付ける)、を行い、exit code (0 = 確保 / 1 = 撤退 / 2 = 停止) を返す。exit 0 なら (e) 作業 branch の用意 (同名 branch が無ければ最新の default branch から作成、あれば switch して再開し、local と remote が分岐していれば停止して報告) に進み、exit 1 なら撤退して 1 行報告し、exit 2 なら停止して報告する。ユーザのメッセージまたは handoff の文書が issue 番号か branch 名を挙げて継続を指示した場合 (明示指示) だけ、(a)〜(d) を経ずに (e) から再開する。確保後の着手中断では自分の claim comment だけを削除し、branch・draft PR・ラベルは再開のために残す
+7. **AskUserQuestion の必須化** (`rule:ask-user-question`): ユーザへの質問・確認・判断伺い・すり合わせは自由文で turn を終えず必ず `AskUserQuestion` を発行する
+8. **spec-first 2 段階の開発手順** (`rule:tdd-two-phase`): 軽微な修正を除き、実装は Phase A (テストがある場合は失敗するテスト + 設計骨格、テスト不能な成果物では設計記述 commit に置換) → pre-push-review のレビュー通過 → draft PR → Phase B (実装本体) → ready 化、の 2 段階で進める。正典 TDD ではなく実行可能仕様の先行固定 (spec-first) であり、局所定義・評価基準の詳細は issue-start skill が持つ
 
 **常時適用ルールの書式**:
 
@@ -188,7 +186,7 @@ claude plugin install agent-discipline@natsuume-plugins
 1. まず `<cwd>/.git` を Read tool で読む
 2. 読み取れた内容が `gitdir: <path>` 形式 (worktree) の場合: `<path>` が相対パスであれば、 `.git` ファイルの所在ディレクトリ (= `<cwd>` そのもの) を基準に解決したうえで、 解決後の `<path>/HEAD` を Read tool で読む (linked worktree では `.git` 自体が `gitdir:` ファイルであり、 `<cwd>/.git/HEAD` を先に読むと常に読み取れず fail-open するため、 `.git` を先に読んでから分岐する)
 3. `<cwd>/.git` の Read が「ディレクトリである」ことを理由に失敗する場合 (= worktree ではない通常のリポジトリ): `<cwd>/.git/HEAD` を Read tool で読む
-4. 上記いずれの経路でも HEAD が取得できない場合、 または取得できた内容が `ref: refs/heads/<branch>` 形式でない場合 (detached HEAD 等) は、 本 Step を判定不能として通過する (fail-open で誘導層の `rule:closing-keyword` に委ねる)。 `.git` 自体が存在しない bare リポジトリも本 Step の対象外として同様に通過する
+4. 上記いずれの経路でも HEAD が取得できない場合、 または取得できた内容が `ref: refs/heads/<branch>` 形式でない場合 (detached HEAD 等) は、 本 Step を判定不能として通過する (fail-open)。 `.git` 自体が存在しない bare リポジトリも本 Step の対象外として同様に通過する
 5. branch 名が `*/issue-<数字>-*` パターンに一致しない場合は本 Step を通過する
 6. 一致する場合、 パターンから issue 番号 `N` を抽出する。 branch 名に `issue-<数字>-` 形式の断片が複数含まれる場合は、 **最初に出現した断片の数字** を `N` として採用する (branch 名規約 `<prefix>/issue-<N>-<slug>` では prefix 直後の先頭断片が規約上の issue 番号。 例: `feat/issue-12-fix-issue-34-regression` では N=12)。 Step 1 で抽出済みの body content に、 以下のいずれかが `N` そのものを参照している場合のみ本 Step を通過する (境界一致で判定する: `#12` は `#123` にマッチしない、 すなわち `#N` の直後が数字でないことを確認する。 先頭ゼロの同一視はしない。 branch 名規約は issue 番号をそのまま埋めるため通常は先頭ゼロが発生しないが、 発生した場合は不一致として block 側に倒す):
    - closing keyword (`Closes` / `Close` / `Closed` / `Fix` / `Fixes` / `Fixed` / `Resolve` / `Resolves` / `Resolved`、 case-insensitive、 colon 許容 = `Closes:` 等も可) + `#N` または `owner/repo#N`
@@ -295,13 +293,13 @@ issue の着手・実装開始フェーズの手順をガイドします: pick-u
 
 **動作** (5 チェック構成):
 
-- **チェック 1 (常時適用ルール 3 part の rule ID セット)**: `hooks/prompts/always-{1,2,3}.md` から `<!-- rule:<id> -->` コメントの ID 集合を抽出する。いずれかの part からマーカーが 1 件も抽出できなければ fail する。まず各 part ファイル単体で rule ID マーカーが重複していないこと (`uniq -d` で検出。part 間ペアワイズ検査は自分自身と比較しないため単一ファイル内の重複を検出できず、和集合化がそれを無音で吸収してしまう盲点への対処) を検証し、次に 3 part 間で rule ID が重複していないこと (part 分割は rule 境界で行う契約) をペアワイズに検証する。いずれかで重複があれば fail する。さらに 3 part の和集合を、スクリプト内定数 `EXPECTED_ALWAYS_RULE_IDS` (常時適用ルールが持つべき rule ID 10 個の正本) と順序に依らず比較し、欠落・過剰のどちらかがあれば差分 ID を列挙して fail する。3 part の和集合はチェック 5 の母集合になる。ルール本文の表現差 (意味的ドリフト) は検出対象外とし、PR レビューでの目視確認に委ねる
+- **チェック 1 (常時適用ルール 3 part の rule ID セット)**: `hooks/prompts/always-{1,2,3}.md` から `<!-- rule:<id> -->` コメントの ID 集合を抽出する。いずれかの part からマーカーが 1 件も抽出できなければ fail する。まず各 part ファイル単体で rule ID マーカーが重複していないこと (`uniq -d` で検出。part 間ペアワイズ検査は自分自身と比較しないため単一ファイル内の重複を検出できず、和集合化がそれを無音で吸収してしまう盲点への対処) を検証し、次に 3 part 間で rule ID が重複していないこと (part 分割は rule 境界で行う契約) をペアワイズに検証する。いずれかで重複があれば fail する。さらに 3 part の和集合を、スクリプト内定数 `EXPECTED_ALWAYS_RULE_IDS` (常時適用ルールが持つべき rule ID 8 個の正本) と順序に依らず比較し、欠落・過剰のどちらかがあれば差分 ID を列挙して fail する。3 part の和集合はチェック 5 の母集合になる。ルール本文の表現差 (意味的ドリフト) は検出対象外とし、PR レビューでの目視確認に委ねる
 - **チェック 2 (hooks.json 4 entries 共通ブロック一致)**: 抽出・正規化・比較より前に **前提検証** を行う — `hooks/hooks.json` の `type: agent` entry 数がスクリプト内定数 `EXPECTED_AGENT_ENTRIES` (= 4) と一致すること、および各 entry の `.prompt` が非空文字列であることを検証し、いずれか不成立なら fail する (entry 数の増減や prompt 欠落という前提崩壊時に、空同士の一致などで pass 側へ倒れることを防ぐ)。前提検証を通過した後、4 つの `type: agent` entry (`gh issue create` / `gh issue edit` / `gh pr create` / `gh pr edit`) の `prompt` から、entry 固有部分を除いた「共通ブロック」が一致するか検証する。entry 固有部分として除去する対象は 3 種類:
   1. 対象コマンド名の記載箇所 (`if` フィールドから機械導出した `gh <cmd>` をプレースホルダに置換)
   2. `gh pr create` のみが持つ Closes 検証 Step (Step 3) と、それに伴う「返り値」Step の番号繰り下がり (Step 4 → Step 3 相当への読み替え)。除去より前に、除去対象の Step 3 ブロックが実在することを検証し、実在しなければ fail する
   3. `gh pr create` / `gh pr edit` が共有する PR 固有の判定原則追加文 (「PR body で commit/discussion 経由でユーザ承認が明示されている文脈は禁止対象外」)。除去より前に、除去対象の文言が PR 系 2 entries それぞれに実在することを検証し、実在しなければ fail する
   正規化後の 4 entries が byte-identical でなければ diff 形式で乖離箇所を報告して fail する
-- **チェック 3 (gh pr create Step 3 ブロック構造チェック)**: チェック 2 の `norm_b` は `gh pr create` entry 固有の Step 3 (Closes 検証) ブロックを共通ブロック比較の対象外とするため丸ごと除去する。そのため Step 3 の判定手順がどのように破損しても、開始・終了の見出しパターンさえ残っていれば除去は成功し共通ブロック比較 (チェック 2) は pass してしまう (false pass)。これを埋めるため、除去される前の raw prompt から Step 3 ブロックを独立に抽出し、スクリプト内定数の必須キーワードリスト (`` `<cwd>/.git` ``、`gitdir:`、`ref: refs/heads/`、`issue-<数字>`、`closing keyword`、`境界一致`、`fail-open で誘導層の`、の 7 要素) をすべて含むかを検証する。期待構造のソース・オブ・トゥルースは README 等の外部文書ではなくスクリプト内定数とし、判定ロジックの意味的な等価性までは検証しない構造スモークチェックである旨を明記している (欠落があれば diff ではなく欠落キーワードの一覧を報告して fail する)
+- **チェック 3 (gh pr create Step 3 ブロック構造チェック)**: チェック 2 の `norm_b` は `gh pr create` entry 固有の Step 3 (Closes 検証) ブロックを共通ブロック比較の対象外とするため丸ごと除去する。そのため Step 3 の判定手順がどのように破損しても、開始・終了の見出しパターンさえ残っていれば除去は成功し共通ブロック比較 (チェック 2) は pass してしまう (false pass)。これを埋めるため、除去される前の raw prompt から Step 3 ブロックを独立に抽出し、スクリプト内定数の必須キーワードリスト (`` `<cwd>/.git` ``、`gitdir:`、`ref: refs/heads/`、`issue-<数字>`、`closing keyword`、`境界一致`、`HEAD が取得できない場合`、の 7 要素) をすべて含むかを検証する。期待構造のソース・オブ・トゥルースは README 等の外部文書ではなくスクリプト内定数とし、判定ロジックの意味的な等価性までは検証しない構造スモークチェックである旨を明記している (欠落があれば diff ではなく欠落キーワードの一覧を報告して fail する)
 - **チェック 4 (分業規律の rule ID セット)**: `hooks/prompts/discipline.md` から、チェック 1 と同じ抽出方式で `<!-- rule:<id> -->` の ID 集合を抽出する。ファイル内で rule ID が重複していないことを検証し、ID 集合をスクリプト内定数 `EXPECTED_DISCIPLINE_RULE_IDS` (`role-split` / `delegation-rules` / `delegation-instruction` / `escalation` の 4 個。分業規律が持つべき rule ID の正本) と順序に依らず比較する。重複・欠落・過剰のいずれかがあれば fail する
 - **チェック 5 (subagent-rules.md の rule ID サブセット検査)**: `hooks/prompts/subagent-rules.md` の `rule:` プレフィクスの ID 集合が `always-{1,2,3}.md` の和集合 (チェック 1 で抽出・重複検査済みの集合) に含まれるかを片方向で検証する。含まれない ID があれば fail する (常時適用ルールにのみ存在する ID は「subagent に配送しない」意図的な選択のため検査しない。`subagent-rule:` プレフィクスのマーカーは対象外)
 - **引数**: なし。**実行位置**: リポジトリルートを前提とする (それ以外や前提ファイル欠如は fail-closed で exit 1)。**依存**: `jq` (CI・ローカルとも前提。不在時は明確なエラーメッセージで exit 1)。**exit code**: 全チェック (1〜5) pass で 0、いずれか fail または実行時エラーで 1
@@ -341,7 +339,7 @@ issue の着手・実装開始フェーズの手順をガイドします: pick-u
 
 ### なぜ常時系と auto 系で hook event を分けるか
 
-- **常時系 (inject-always.sh / inject-rules-part.sh)**: 物理層 (Bash 分解) と before 系 (設計壁打ち / issue 規約 / closing keyword) と during 系 (自律作業中の判断境界) と排他系は permission_mode に依らず常に有用なので、 session ごとに 1 回だけ注入する。 part 1/3 は `SessionStart` で、 part 2/3・part 3/3 は `UserPromptSubmit` の最初のプロンプト処理時に配送済みマーカーで at-most-once 配送する (SessionStart のたびにマーカーをリセットして再配送する)。 トークンコストを抑えるため per-turn 再注入はしない
+- **常時系 (inject-always.sh / inject-rules-part.sh)**: 物理層 (Bash 分解) と before 系 (設計壁打ち / issue 規約) と during 系 (自律作業中の判断境界) と排他系は permission_mode に依らず常に有用なので、 session ごとに 1 回だけ注入する。 part 1/3 は `SessionStart` で、 part 2/3・part 3/3 は `UserPromptSubmit` の最初のプロンプト処理時に配送済みマーカーで at-most-once 配送する (SessionStart のたびにマーカーをリセットして再配送する)。 トークンコストを抑えるため per-turn 再注入はしない
 - **auto 系 (inject-auto.sh)**: after 系 (commit→push→PR→merge 自走パイプライン) は auto でのみ自動注入し、long-running session で薄れないよう `UserPromptSubmit` で per-turn 再注入する
 
 ### 誘導層と検知層の defense-in-depth

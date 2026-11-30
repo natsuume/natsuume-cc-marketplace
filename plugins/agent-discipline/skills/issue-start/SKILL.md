@@ -5,7 +5,7 @@ description: 「issue に着手する」「issue の実装を始める」「issu
 
 # issue-start
 
-issue 駆動開発における **着手・実装開始フェーズ** の詳細手順です。常時適用ルールとして配送される原則 (`rule:issue-claim` / `rule:tdd-two-phase` / `rule:closing-keyword`) を前提に、本 skill はそれらを実行するための分岐判定・具体的な手順を提供します。常時注入ルールの手順本体はここでは複製せず、参照するに留めます。`rule:issue-claim` の step 1〜5 は、本 skill の `scripts/claim-issue.sh` が行います。
+issue 駆動開発における **着手・実装開始フェーズ** の詳細手順です。常時適用ルールとして配送される原則 (`rule:issue-claim` / `rule:tdd-two-phase`) を前提に、本 skill はそれらを実行するための分岐判定・具体的な手順を提供します。常時注入ルールの手順本体はここでは複製せず、参照するに留めます。`rule:issue-claim` の step 1〜5 は、本 skill の `scripts/claim-issue.sh` が行います。
 
 ## 1. pick-up 分岐
 
@@ -142,6 +142,6 @@ Phase A で固定するもの: テストコード・型・関数シグネチャ�
 
 ## 5. closing keyword
 
-PR body には、issue を完全に解決する場合 `Closes #N`、部分対応の場合 `Refs #N` を書きます。詳細な規約は常時注入ルール `rule:closing-keyword` を参照してください (本 skill では手順本体を複製しません)。
+PR body には、issue を完全に解決する場合 `Closes #N`、部分対応の場合 `Refs #N` を書きます。
 
 closing keyword による auto-close は **default branch (master/main) 向けの PR でのみ機能**します。feature branch 向けの PR では効果がないため注意してください。

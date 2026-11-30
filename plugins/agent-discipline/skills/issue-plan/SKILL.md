@@ -5,7 +5,7 @@ description: 「issue を起票する」「issue に分解する」「sub-issue 
 
 # issue-plan
 
-issue 駆動開発における **起票・分解フェーズ** の詳細手順です。常時適用ルールとして配送される原則 (`rule:design-approval` / `rule:issue-body` / `rule:issue-granularity` / `rule:closing-keyword`) を前提に、本 skill はそれらを実行するための具体的な手順・body template・コマンド例を提供します。常時注入ルールの手順本体はここでは複製せず、参照するに留めます。
+issue 駆動開発における **起票・分解フェーズ** の詳細手順です。常時適用ルールとして配送される原則 (`rule:design-approval` / `rule:issue-body` / `rule:issue-granularity`) を前提に、本 skill はそれらを実行するための具体的な手順・body template・コマンド例を提供します。常時注入ルールの手順本体はここでは複製せず、参照するに留めます。
 
 ## 1. 起票前の壁打ち
 
@@ -113,4 +113,4 @@ GitHub の issue types 機能は使いません。issue types は組織 (Organiz
 
 sub-issue が全て完了 (close) されても、親 issue は自動では close されません (2026-09-27 確認)。GitHub の sub-issue 機能はあくまで進捗の可視化 (親 issue に完了率が表示される) のためのリンクであり、closing keyword のような自動 close 動作は持ちません。
 
-親 issue を close するのは、親 issue が扱う内容を完全に解決する最終 PR のみです。その PR の body に親向けの closing keyword (`Closes #<親N>` 等、詳細は `rule:closing-keyword` を参照) を書くか、あるいは PR マージ後に手動で `gh issue close <親N>` を実行してください。sub-issue 個別の PR には親向け closing keyword を書かないでください (誤って親が早期 close される事故になります)。
+親 issue を close するのは、親 issue が扱う内容を完全に解決する最終 PR のみです。その PR の body に親向けの closing keyword (`Closes #<親N>` 等、詳細は issue-start skill の 5 節を参照) を書くか、あるいは PR マージ後に手動で `gh issue close <親N>` を実行してください。sub-issue 個別の PR には親向け closing keyword を書かないでください (誤って親が早期 close される事故になります)。
