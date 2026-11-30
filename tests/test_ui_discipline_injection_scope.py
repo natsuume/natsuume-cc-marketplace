@@ -60,6 +60,8 @@ EXCLUDED_AGENT_TYPES = (
     "cross-model-advisor:codex-advisor-runner",
     "cross-model-advisor:codex-rescue-runner",
     "cross-model-advisor:codex-review-runner",
+    "antigravity-advisor:antigravity-advisor-runner",
+    "pre-merge-antigravity-review:antigravity-reviewer",
     # Claude Code 組み込みの agent
     "Explore",
     "claude-code-guide",

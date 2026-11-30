@@ -1,8 +1,8 @@
 """ui-discipline: 常時注入するルールと ui-patterns skill に置くルールの分担の契約テスト。
 
-常時注入 (`hooks/prompts/ui-rules.md`) に置くルールは visibility-taxonomy・layout-stability・
-async-states の 3 つで、残りの 7 ルール (component-layers・composition・component-search・
-design-tokens・a11y-basics・robustness・visual-direction) の意図・指示・境界は ui-patterns skill
+常時注入 (`hooks/prompts/ui-rules.md`) に置くルールは visibility-taxonomy・layout-stability の
+2 つで、残りの 8 ルール (component-layers・composition・component-search・design-tokens・
+a11y-basics・robustness・visual-direction・async-states) の意図・指示・境界は ui-patterns skill
 (`skills/ui-patterns/SKILL.md`) に置く。
 
 文章全体の一致は検査しない。rule ID マーカー・見出し・語句の有無で検査し、言い回しは実装側で
@@ -10,16 +10,16 @@ design-tokens・a11y-basics・robustness・visual-direction) の意図・指示�
 
 各テストクラスが検査する規則:
 
-- ``AlwaysInjectedRulesTest`` (ui-rules.md): rule ID マーカーは常時注入する 3 ルールだけで、
+- ``AlwaysInjectedRulesTest`` (ui-rules.md): rule ID マーカーは常時注入する 2 ルールだけで、
   各ルールの節に意図・指示・境界 (`**なぜ**`・`**指示**`・`**境界**`) があり、各ルールの要の
-  語句が残る。`**なぜ**`・`**指示**`・`**境界**` はファイル全体で 3 回ずつしか現れない
+  語句が残る。`**なぜ**`・`**指示**`・`**境界**` はファイル全体で 2 回ずつしか現れない
   (skill に置くルールの本文を持たない)。冒頭の説明 (表題から最初の rule マーカーまで) は
   ui-patterns skill に触れる。
-- ``SkillRuleSummariesTest`` (ui-rules.md): skill に置く 7 ルールのそれぞれについて、rule ID
+- ``SkillRuleSummariesTest`` (ui-rules.md): skill に置く 8 ルールのそれぞれについて、rule ID
   (`rule:<id>` または `` `<id>` `` の形) と要約を書いた行があり、その行を含む節 (見出しを含む)
   が ui-patterns skill に触れる。
 - ``SkillRuleBodiesTest`` (ui-patterns の SKILL.md): 10 ルールのそれぞれに見出しに
-  `rule:<id>` を含む節がちょうど 1 つあり、skill に置く 7 ルールの節には、そのルールの意図・
+  `rule:<id>` を含む節がちょうど 1 つあり、skill に置く 8 ルールの節には、そのルールの意図・
   指示・境界の要の語句がある。
 - ``SkillDescriptionTest`` (ui-patterns の SKILL.md): frontmatter の description が、skill に
   置くルールが必要になる作業 (共通 component の新設・API の設計、ダイアログ・フォームの実装、
@@ -27,8 +27,8 @@ design-tokens・a11y-basics・robustness・visual-direction) の意図・指示�
 - ``SubagentPreambleTest`` (ui-rules-subagent-preamble.md): rule:visual-direction の読み替えを
   書いた箇条書きの項目が、そのルールの所在 (ui-patterns skill) とエスカレーションを書き、
   視覚方向の候補の形 (3〜4 案、配色・タイポグラフィ・トーン) と返し方 (最終報告) を保つ。
-- ``ReadmeRuleTablesTest`` (plugin README): rule ID の表が、常時注入する 3 ルールの表と、
-  skill に置く 7 ルールの表に分かれている。
+- ``ReadmeRuleTablesTest`` (plugin README): rule ID の表が、常時注入する 2 ルールの表と、
+  skill に置く 8 ルールの表に分かれている。
 - ``StaleTenRuleClaimsTest`` (plugin README と ui-patterns の SKILL.md): 10 ルールを常時注入
   するという文 (「10 ルールとして常時配送」「常時注入される 10 ルール」の形) を持たない。
 """
@@ -48,7 +48,7 @@ UI_PATTERNS_SKILL = PLUGIN_DIR / "skills" / "ui-patterns" / "SKILL.md"
 PLUGIN_README = PLUGIN_DIR / "README.md"
 
 # 常時注入するルール。
-ALWAYS_INJECTED_RULE_IDS = ("visibility-taxonomy", "layout-stability", "async-states")
+ALWAYS_INJECTED_RULE_IDS = ("visibility-taxonomy", "layout-stability")
 
 # ui-patterns skill に置くルール。
 SKILL_RULE_IDS = (
@@ -59,6 +59,7 @@ SKILL_RULE_IDS = (
     "a11y-basics",
     "robustness",
     "visual-direction",
+    "async-states",
 )
 
 ALL_RULE_IDS = ALWAYS_INJECTED_RULE_IDS + SKILL_RULE_IDS
@@ -80,7 +81,6 @@ ALWAYS_INJECTED_RULE_PHRASES: dict[str, tuple[str, ...]] = {
         "line-clamp",
         "truncation",
     ),
-    "async-states": ("白画面", "loading / empty / error", "skeleton", "静的コンテンツ"),
 }
 
 # skill に置くルールの意図 (なぜ)・指示・境界の要の語句。
@@ -120,6 +120,11 @@ SKILL_RULE_PHRASES: dict[str, dict[str, tuple[str, ...]]] = {
         "指示": ("3〜4 案", "配色・タイポグラフィ・トーン", "避ける既定"),
         "境界": ("提案を挟まず",),
     },
+    "async-states": {
+        "なぜ": ("白画面",),
+        "指示": ("loading / empty / error", "skeleton"),
+        "境界": ("静的コンテンツ",),
+    },
 }
 
 # skill の description に挙げる作業と、それを識別する語 (空白を除去した description に照合する)。
@@ -140,7 +145,7 @@ TOP_LEVEL_LIST_ITEM_PATTERN = re.compile(r"^(?:[-*+]|\d+\.) ")
 TABLE_RULE_ID_PATTERN = re.compile(r"^\|\s*`(?:rule:)?([A-Za-z0-9_-]+)`\s*\|")
 
 # 10 ルールを常時注入・配送するという文 (空白を除去した文に照合する)。「10 ルールのうち
-# 3 ルールを常時注入する」のような文には一致しない。
+# 2 ルールを常時注入する」のような文には一致しない。
 STALE_TEN_RULE_CLAIM = re.compile(r"10ルール(?:として|を)常時|常時(?:注入|配送)(?:する|される)10ルール")
 
 # rule ID の要約の行に、rule ID の他に求める文字数 (空白を除く)。
@@ -322,14 +327,14 @@ def japanese_sentences(text: str) -> list[str]:
 
 
 class AlwaysInjectedRulesTest(unittest.TestCase):
-    """ui-rules.md は常時注入する 3 ルールの本文だけを持つ。"""
+    """ui-rules.md は常時注入する 2 ルールの本文だけを持つ。"""
 
     def test_rule_markers_are_the_always_injected_rules_only(self) -> None:
         markers = rule_markers(read(UI_RULES))
         self.assertEqual(
             sorted(ALWAYS_INJECTED_RULE_IDS),
             sorted(markers),
-            f"{display_path(UI_RULES)}: rule ID マーカーが常時注入する 3 ルール "
+            f"{display_path(UI_RULES)}: rule ID マーカーが常時注入する 2 ルール "
             f"{list(ALWAYS_INJECTED_RULE_IDS)} だけでない (マーカー: {markers})",
         )
 
@@ -385,7 +390,7 @@ class AlwaysInjectedRulesTest(unittest.TestCase):
 
 
 class SkillRuleSummariesTest(unittest.TestCase):
-    """ui-rules.md は skill に置く 7 ルールを rule ID と 1 行の要約で示す。"""
+    """ui-rules.md は skill に置く 8 ルールを rule ID と 1 行の要約で示す。"""
 
     @staticmethod
     def summary_line_index(lines: list[str], rule_id: str) -> int | None:
@@ -426,7 +431,7 @@ class SkillRuleSummariesTest(unittest.TestCase):
 
 
 class SkillRuleBodiesTest(unittest.TestCase):
-    """ui-patterns の SKILL.md は skill に置く 7 ルールの意図・指示・境界を持つ。"""
+    """ui-patterns の SKILL.md は skill に置く 8 ルールの意図・指示・境界を持つ。"""
 
     def test_each_rule_has_exactly_one_section(self) -> None:
         for rule_id in ALL_RULE_IDS:
@@ -518,15 +523,15 @@ class SubagentPreambleTest(unittest.TestCase):
 
 
 class ReadmeRuleTablesTest(unittest.TestCase):
-    """README の rule ID の表は、常時注入する 3 ルールと skill に置く 7 ルールに分かれる。"""
+    """README の rule ID の表は、常時注入する 2 ルールと skill に置く 8 ルールに分かれる。"""
 
     def test_rule_tables_are_split(self) -> None:
         text = read(PLUGIN_README)
         tables = rule_id_tables(text)
         id_sets = [sorted(ids) for _, ids in tables]
         for label, expected in (
-            ("常時注入する 3 ルール", sorted(ALWAYS_INJECTED_RULE_IDS)),
-            ("ui-patterns skill に置く 7 ルール", sorted(SKILL_RULE_IDS)),
+            ("常時注入する 2 ルール", sorted(ALWAYS_INJECTED_RULE_IDS)),
+            ("ui-patterns skill に置く 8 ルール", sorted(SKILL_RULE_IDS)),
         ):
             with self.subTest(table=label):
                 self.assertIn(
@@ -542,10 +547,10 @@ class ReadmeRuleTablesTest(unittest.TestCase):
         for start, ids in rule_id_tables(text):
             section = innermost_section_containing(text, start)
             if sorted(ids) == sorted(ALWAYS_INJECTED_RULE_IDS):
-                with self.subTest(table="常時注入する 3 ルール"):
+                with self.subTest(table="常時注入する 2 ルール"):
                     self.assertIn("常時", section)
             elif sorted(ids) == sorted(SKILL_RULE_IDS):
-                with self.subTest(table="ui-patterns skill に置く 7 ルール"):
+                with self.subTest(table="ui-patterns skill に置く 8 ルール"):
                     self.assertIn("ui-patterns", section)
 
 

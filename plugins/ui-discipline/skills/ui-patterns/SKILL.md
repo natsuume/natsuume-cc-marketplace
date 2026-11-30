@@ -1,11 +1,11 @@
 ---
 name: ui-patterns
-description: UI 実装規律 (ui-discipline) のうち 7 ルールの意図・指示・境界と、各ルールの具体的なコード例・チェックリスト・実装パターンを提供する。共通 component の新設と API の設計、ダイアログ・フォームの実装、スタイル値の指定、新規の視覚デザインのほか、UI component・画面・page・一覧の追加・修正・整備で使う
+description: UI 実装規律 (ui-discipline) のうち 8 ルールの意図・指示・境界と、各ルールの具体的なコード例・チェックリスト・実装パターンを提供する。共通 component の新設と API の設計、ダイアログ・フォームの実装、スタイル値の指定、新規の視覚デザインのほか、UI component・画面・page・一覧の追加・修正・整備で使う
 ---
 
 # ui-patterns
 
-ui-discipline の UI 実装規律のうち、visibility-taxonomy・layout-stability・async-states の 3 ルールの本文 (意図・指示・境界) は常時注入される `ui-rules.md` にあり、この skill はその 3 ルールのコード例・チェックリストを提供する。残りの 7 ルールは、本文 (意図・指示・境界) とコード例・チェックリストの両方をこの skill が提供する。コード例は React/TSX + CSS で示すが、構造は他のフレームワークでも同様に適用する。
+ui-discipline の UI 実装規律のうち、visibility-taxonomy・layout-stability の 2 ルールの本文 (意図・指示・境界) は常時注入される `ui-rules.md` にあり、この skill はその 2 ルールのコード例・チェックリストを提供する。残りの 8 ルールは、本文 (意図・指示・境界) とコード例・チェックリストの両方をこの skill が提供する。コード例は React/TSX + CSS で示すが、構造は他のフレームワークでも同様に適用する。
 
 ## 1. rule:component-layers — 層別の共通化基準
 
@@ -187,6 +187,12 @@ Tailwind 等のユーティリティ CSS では theme スケール上の class (
 - [ ] 状態 (エラー・選択中・無効) に色以外の手掛かり (アイコン・テキスト・下線) を併用している
 
 ## 8. rule:async-states — 3 状態の分岐
+
+**なぜ**: データ取得を伴う UI は成功時だけ設計されがちで、空・失敗・読み込み中が未設計だと白画面・崩れ・無限スピナーとして表面化する。
+
+**指示**: データ取得を伴う UI は loading / empty / error の 3 状態を必ず設計する。loading 表示は skeleton とし、rule:layout-stability のスペース予約を兼ねる。
+
+**境界**: 3 状態が構造的に発生しない UI (静的コンテンツ等) は対象外。
 
 ```tsx
 if (isLoading) return <ListSkeleton rows={5} />; // 最終レイアウトと同寸 (rule:layout-stability の予約を兼ねる)
