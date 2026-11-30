@@ -12,7 +12,8 @@ always-1.md と subagent 向けの subagent-rules.md から削り、残る節の
   1〜7 の通し番号である。subagent-rules.md の ``## `` 見出しの番号は 1〜3 の通し番号である。
 - ``LintSubagentSubsetTest``: lint-prompt-sync.sh のチェック 5 は、subagent-rules.md に
   ``<!-- rule:<id> -->`` のマーカーが 1 件も無い場合に通り、always-1〜3.md の和集合に無い ID の
-  マーカーがある場合は fail してその ID を示す。
+  マーカーがある場合は fail してその ID を示す。subagent-rules.md を読めない場合は、マーカー
+  0 件として通さず、ERROR で exit 1 になる (権限を外しても読める環境では skip する)。
 
 語の照合は、行の折り返しで分断された出現も拾うため、空白を除去した文字列で行う。見出しの
 抽出では fence の内側の ``#`` 始まりの行を見出しとして扱わない。
@@ -135,9 +136,13 @@ def isolated_env(temp: Path) -> dict[str, str]:
 
 
 def run_lint_with_subagent_rules(
-    subagent_rules: str,
+    subagent_rules: str, *, readable: bool = True
 ) -> subprocess.CompletedProcess[str]:
-    """subagent-rules.md だけを ``subagent_rules`` に差し替えた複製の上で lint を実行する。"""
+    """subagent-rules.md だけを ``subagent_rules`` に差し替えた複製の上で lint を実行する。
+
+    ``readable`` が False なら、複製した subagent-rules.md の権限を 000 にしてから実行する。
+    権限を外しても読める環境 (root で実行している場合など) では、理由付きで skip する。
+    """
     with tempfile.TemporaryDirectory() as temp_name:
         temp = Path(temp_name)
         tree = temp / "repo"
@@ -148,16 +153,27 @@ def run_lint_with_subagent_rules(
         subagent_target = tree / SUBAGENT_RULES.relative_to(ROOT)
         subagent_target.parent.mkdir(parents=True, exist_ok=True)
         subagent_target.write_text(subagent_rules, encoding="utf-8")
-        return subprocess.run(
-            ["/bin/sh", str(LINT_PROMPT_SYNC_SH)],
-            cwd=tree,
-            env=isolated_env(temp),
-            text=True,
-            encoding="utf-8",
-            capture_output=True,
-            timeout=60,
-            check=False,
-        )
+        original_mode = subagent_target.stat().st_mode
+        try:
+            if not readable:
+                subagent_target.chmod(0o000)
+                if os.access(subagent_target, os.R_OK):
+                    raise unittest.SkipTest(
+                        "権限を 000 にしてもファイルを読める環境 (root で実行している"
+                        "場合など) のため、読み取りエラーを再現できない"
+                    )
+            return subprocess.run(
+                ["/bin/sh", str(LINT_PROMPT_SYNC_SH)],
+                cwd=tree,
+                env=isolated_env(temp),
+                text=True,
+                encoding="utf-8",
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+        finally:
+            subagent_target.chmod(original_mode)
 
 
 def lint_output(result: subprocess.CompletedProcess[str]) -> str:
@@ -246,6 +262,19 @@ class LintSubagentSubsetTest(unittest.TestCase):
             result.stderr,
             f"和集合に無い ID が fail の理由として示されていない\n{lint_output(result)}",
         )
+
+    def test_fails_when_subagent_rules_cannot_be_read(self) -> None:
+        """読めない subagent-rules.md を、マーカー 0 件として通さない。"""
+        result = run_lint_with_subagent_rules(
+            self.base_subagent_rules(), readable=False
+        )
+        self.assertEqual(
+            1,
+            result.returncode,
+            f"読めない subagent-rules.md で lint が exit 1 にならない\n{lint_output(result)}",
+        )
+        self.assertIn("ERROR:", result.stderr, lint_output(result))
+        self.assertIn(relative(SUBAGENT_RULES), result.stderr, lint_output(result))
 
 
 if __name__ == "__main__":

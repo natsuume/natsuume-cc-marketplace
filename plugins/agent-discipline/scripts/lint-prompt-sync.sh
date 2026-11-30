@@ -213,7 +213,8 @@
 #      always 側にのみ存在する ID は「subagent に配送しない」という意図的な選択であり、
 #      検査しない)。
 #   4. 対象ファイルは pre-flight の存在チェック対象に加え、見つからなければ fail-closed
-#      (exit 1) とする。
+#      (exit 1) とする。 存在しても読めない場合は、 抽出の前に検出して fail-closed (exit 1)
+#      とする (読み取りエラーを 2. のマーカー 0 件と取り違えて pass しないため)。
 #   5. チェック 1〜3 の挙動には影響しない (共有するのは extract_rule_ids と WORKDIR、
 #      チェック 1 の ids_always.txt のみ)。
 #
@@ -568,6 +569,13 @@ fi
 
 echo ""
 echo "== check 5: subagent rule ID subset (subagent-rules.md ⊆ always-{1,2,3}.md union) =="
+
+# extract_rule_ids は grep の読み取りエラーを抑えるため、読めないファイルもマーカー 0 件と
+# 同じ空の出力になる。マーカー 0 件は pass させるので、読めることを抽出の前に確かめる。
+if [ ! -r "$SUBAGENT_MD" ]; then
+  echo "ERROR: $SUBAGENT_MD を読み取れません。権限を確認してください。" >&2
+  exit 1
+fi
 
 extract_rule_ids "$SUBAGENT_MD" > "$WORKDIR/ids_subagent.txt"
 
