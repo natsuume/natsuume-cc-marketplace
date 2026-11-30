@@ -308,7 +308,7 @@ Claude Code の振る舞い規律 (= agent としての discipline) を配送す
 
 ## ui-discipline
 
-UI (フロントエンド) 実装時の規律を配送するプラグインです。UI を持つプロジェクトでのみ enable して使います。共通化すべきか / 表示・非表示をどう決めるか / レイアウトが崩れないか、といった UI 実装で繰り返し発生する判断の拠り所を 10 のルールにまとめて配送し、判断のぶれによる重複 component や CLS (Cumulative Layout Shift)、a11y 欠落を防ぎます。UI 実装のたびに関わる 2 ルールは常時注入し、特定の作業で必要になる 8 ルールは ui-patterns Skill で提供します。
+UI (フロントエンド) 実装時の規律を配送するプラグインです。UI を持つプロジェクトでのみ enable して使います。共通化すべきか / 表示・非表示をどう決めるか / レイアウトが崩れないか、といった UI 実装で繰り返し発生する判断の拠り所を 10 のルールにまとめて配送し、判断の結果が実装ごとに異なることで起きる重複 component や CLS (Cumulative Layout Shift)、a11y 欠落を防ぎます。UI 実装のたびに関わる 2 ルールは常時注入し、特定の作業で必要になる 8 ルールは ui-patterns Skill で提供します。
 
 常時注入層 (`SessionStart` / `SubagentStart`) が 2 ルールの本文と残り 8 ルールの要約を配送し、ui-patterns Skill が 8 ルールの本文と、10 ルールの具体的なコード例・チェックリストを提供する 2 層構成です。`hooks/prompts/ui-rules.md` と subagent 前置きを使います。UI 実装規律は UI を持つプロジェクトでのみ意味を持つため agent-discipline には統合せず、plugin の enable 単位をそのまま適用範囲の単位としています。
 
