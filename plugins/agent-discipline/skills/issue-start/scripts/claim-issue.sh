@@ -221,16 +221,17 @@ command -v jq >/dev/null 2>&1 || stop missing-jq
 # GitHub からの取得と JSON の処理
 # ----------------------------------------------------------------------------
 
-# ラベル `ai:in-progress` が付いていれば true、無ければ false を書く。取得の失敗・読めない応答
-# では 1 を返す。
+# issue にラベル `ai:in-progress` が付いていれば true、無ければ false を書く。ラベル名は大文字
+# 小文字を区別せずに比べる。取得の失敗・読めない応答では 1 を返す。
 fetch_has_in_progress_label() {
   local response
   response=$(gh api "repos/{owner}/{repo}/issues/$ISSUE") || return 1
   printf '%s' "$response" | jq -r --arg label "$IN_PROGRESS_LABEL" '
-    if type == "object" and (.labels | type) == "array"
-    then any(.labels[]; .name? == $label)
-    else error("labels が読めない")
-    end
+    ($label | ascii_downcase) as $wanted
+    | if type == "object" and (.labels | type) == "array"
+      then any(.labels[]; (objects | .name | strings | ascii_downcase) == $wanted)
+      else error("labels が読めない")
+      end
   ' 2>/dev/null
 }
 
