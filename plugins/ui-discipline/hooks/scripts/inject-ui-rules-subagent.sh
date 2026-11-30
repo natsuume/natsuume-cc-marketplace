@@ -44,6 +44,8 @@ is_excluded_agent_type() {
       cross-model-advisor:codex-advisor-runner | \
       cross-model-advisor:codex-rescue-runner | \
       cross-model-advisor:codex-review-runner | \
+      antigravity-advisor:antigravity-advisor-runner | \
+      pre-merge-antigravity-review:antigravity-reviewer | \
       Explore | \
       claude-code-guide | \
       statusline-setup)
