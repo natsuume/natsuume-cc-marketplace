@@ -273,12 +273,10 @@ EXPECTED_ALWAYS_RULE_IDS="bash-decompose
 design-approval
 issue-body
 issue-granularity
-closing-keyword
 autonomy-boundary
 issue-claim
 ask-user-question
-tdd-two-phase
-comment-currency"
+tdd-two-phase"
 
 # チェック 4 で discipline.md の rule ID 集合と完全一致を検査する、分業規律の rule ID の
 # 正本 (1 行 1 ID)。rule の追加・削除・改名は prompt ファイルと同時に更新する。
@@ -580,7 +578,7 @@ ref: refs/heads/
 issue-<数字>
 closing keyword
 境界一致
-fail-open で誘導層の
+判定不能として通過する (fail-open)
 KEYWORDS_EOF
 
 check3_fail=0

@@ -26,13 +26,14 @@
   主指標の推移を冒頭で要約する。
 - ``AgentDisciplinePromptTest`` (agent-discipline の注入文): auto-mode は「導入済みの他
   プラグイン」を参照する。always-2 は issue body を契約書とみなす文を太字・「絶対に」なしの
-  平叙で書き、節番号 3.1 を保つ。plan ファイルの置き場所を固定しない。closing keyword の
-  節は作者の規約 3 点・適用範囲・例だけを書き、GitHub の一般知識を書かない。always-3 の
+  平叙で書き、節番号 3.1 を保つ。plan ファイルの置き場所を固定しない。always-3 の
   rule:issue-claim は、claim 用のスクリプトが行う 3 秒待機を手作業の `sleep 3` (background
-  実行による待機を含む) として指示しない。
+  実行による待機を含む) として指示しない。rule:closing-keyword・rule:comment-currency と
+  always-3 の末尾の「進捗・完了報告は事実のみを書く」の 1 文は、注入文・skill・hook に無い。
 - ``AgentDisciplineDocumentTest`` (agent-discipline の skill・README・暫定ルール):
-  issue-start は closing keyword の詳細として有効なキーワード一覧を挙げない。issue-plan の
-  GitHub 仕様の記述 2 箇所に確認日がある。README は always-3 の思考量の文を説明しない。
+  issue-start は closing keyword の詳細として有効なキーワード一覧を挙げず、5 節に Closes /
+  Refs の使い分けと default branch の条件を書く。issue-plan は closing keyword の詳細として
+  issue-start skill の 5 節を参照する。issue-plan の GitHub 仕様の記述 2 箇所に確認日がある。README は always-3 の思考量の文を説明しない。
   暫定ルールの先頭コメントに確認方法と確認した Claude Code のバージョンがある。
 - ``UiDisciplineAvoidDefaultsTest`` (ui-discipline): 「避ける既定」の一覧は ui-patterns skill
   の rule:visual-direction の節にだけ 1 回あり (常時注入の ui-rules.md には無い)、指定の既定
@@ -97,8 +98,11 @@ LEADTIME_SKILL = PLUGINS / "repo-analytics" / "skills" / "leadtime" / "SKILL.md"
 # agent-discipline
 AGENT_DISCIPLINE = PLUGINS / "agent-discipline"
 AGENT_DISCIPLINE_PROMPTS = AGENT_DISCIPLINE / "hooks" / "prompts"
+ALWAYS_1 = AGENT_DISCIPLINE_PROMPTS / "always-1.md"
 ALWAYS_2 = AGENT_DISCIPLINE_PROMPTS / "always-2.md"
 ALWAYS_3 = AGENT_DISCIPLINE_PROMPTS / "always-3.md"
+SUBAGENT_RULES = AGENT_DISCIPLINE_PROMPTS / "subagent-rules.md"
+AGENT_DISCIPLINE_HOOKS_JSON = AGENT_DISCIPLINE / "hooks" / "hooks.json"
 AUTO_MODE = AGENT_DISCIPLINE_PROMPTS / "auto-mode.md"
 PREVIEW_WORKAROUND = (
     AGENT_DISCIPLINE_PROMPTS / "temporary" / "askuserquestion-preview-workaround.md"
@@ -582,31 +586,32 @@ class AgentDisciplinePromptTest(ContractTestCase):
         self.assert_phrase_absent(label, text, ".claude/plans/")
         self.assert_phrase_present(label, text, "plan ファイル")
 
-    def test_closing_keyword_rule_keeps_only_the_author_conventions(self) -> None:
-        """closing keyword の節は作者の規約 3 点・適用範囲・例を書き、GitHub の一般知識
-        (有効キーワードの列挙・colon の有無・cross-repo の書式) を書かない。"""
-        label = f"{display_path(ALWAYS_2)} の rule:closing-keyword 節"
-        block = rule_block(read(ALWAYS_2), "closing-keyword")
-        self.assert_scope_found(label, block, "`<!-- rule:closing-keyword -->` が無い")
-        for phrase in (
-            "`resolved`",
-            "case-insensitive",
-            "9 種",
-            "colon",
-            "cross-repo",
-            "owner/repo",
-        ):
-            with self.subTest(general_knowledge=phrase):
-                self.assert_phrase_absent(label, block, phrase)
-        for requirement, rule in (
-            (("PR body", "title", "Closes #"), "PR body (title ではない) に Closes #N で統一する規約"),
-            (("Refs #", "Part of #"), "部分対応では Refs #N / Part of #N とする規約"),
-            (("default branch",), "auto-close は default branch 向けの PR でのみ機能する規約"),
-            (("**適用範囲**",), "適用範囲"),
-            (("悪い例", "良い例"), "例"),
-        ):
-            with self.subTest(rule=rule):
-                self.assert_requirements(label, block, requirement, rule)
+    def test_removed_rules_are_not_delivered(self) -> None:
+        """常時注入から削った rule:closing-keyword・rule:comment-currency と、always-3 の末尾の
+        「進捗・完了報告は事実のみを書く」の 1 文は、注入文・skill・hook のどこにも残らない。"""
+        for path in (ALWAYS_2, SUBAGENT_RULES, ISSUE_START_SKILL, ISSUE_PLAN_SKILL):
+            for rule_id in ("closing-keyword", "comment-currency"):
+                with self.subTest(path=display_path(path), rule_id=rule_id):
+                    self.assert_phrase_absent(display_path(path), read(path), f"rule:{rule_id}")
+        # マーカーだけを消して節の本文が残る場合も検出するため、注入文には節の見出しも
+        # 残っていないことを確かめる (closing keyword の手順は issue-start skill に残る)。
+        for path in (ALWAYS_1, ALWAYS_2, ALWAYS_3, SUBAGENT_RULES):
+            for heading in ("PR 作成時の closing keyword", "説明は常に最新の内容のみ"):
+                with self.subTest(path=display_path(path), heading=heading):
+                    self.assert_phrase_absent(display_path(path), read(path), heading)
+        hooks_json = read(AGENT_DISCIPLINE_HOOKS_JSON)
+        for phrase in ("rule:closing-keyword", "comment-currency"):
+            with self.subTest(path=display_path(AGENT_DISCIPLINE_HOOKS_JSON), phrase=phrase):
+                self.assert_phrase_absent(display_path(AGENT_DISCIPLINE_HOOKS_JSON), hooks_json, phrase)
+        always_3 = read(ALWAYS_3)
+        for phrase in ("進捗・完了報告は", "希望的観測"):
+            with self.subTest(path=display_path(ALWAYS_3), phrase=phrase):
+                self.assert_phrase_absent(display_path(ALWAYS_3), always_3, phrase)
+        self.assertNotEqual(
+            "---",
+            always_3.rstrip().splitlines()[-1].strip(),
+            f"{display_path(ALWAYS_3)}: 末尾の区切り線 (---) が残っている",
+        )
 
     def test_claim_wait_is_not_a_manual_step(self) -> None:
         """3 秒待機は claim 用のスクリプトの中の `sleep 3` で行うため、rule:issue-claim の節は
@@ -634,7 +639,22 @@ class AgentDisciplineDocumentTest(ContractTestCase):
         label = display_path(ISSUE_START_SKILL)
         text = read(ISSUE_START_SKILL)
         self.assert_phrase_absent(label, text, "有効なキーワード一覧")
-        self.assert_phrase_present(label, text, "rule:closing-keyword")
+
+    def test_issue_start_keeps_the_closing_keyword_conventions(self) -> None:
+        """issue-start の 5 節は、Closes / Refs の使い分けと、auto-close が default branch 向けの
+        PR でだけ働くことを書く。issue-plan の 6 節は closing keyword の詳細として issue-start
+        skill の 5 節を参照する。"""
+        label = f"{display_path(ISSUE_START_SKILL)} の 5 節"
+        text = read(ISSUE_START_SKILL)
+        heading = text.find("## 5. closing keyword")
+        self.assertNotEqual(-1, heading, f"{label}: 見出しが無い")
+        section = text[heading:]
+        for phrase in ("`Closes #N`", "`Refs #N`", "default branch"):
+            with self.subTest(phrase=phrase):
+                self.assert_phrase_present(label, section, phrase)
+        self.assert_phrase_present(
+            display_path(ISSUE_PLAN_SKILL), read(ISSUE_PLAN_SKILL), "issue-start skill の 5 節"
+        )
 
     def test_issue_plan_github_facts_have_confirmation_dates(self) -> None:
         """GitHub 仕様の記述 2 箇所 (issue types の利用範囲・親 issue が自動 close されない
