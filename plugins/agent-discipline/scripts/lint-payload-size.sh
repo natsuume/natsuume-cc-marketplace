@@ -176,9 +176,7 @@ EXCLUDED_SCRIPTS=""
 #
 #   rules-marker=<n>           <STATE>/delivered-rules-<n>-<SID> を空ファイルで作る (<n> は 2 / 3。
 #                              inject-rules-part.sh <n> の配送済みマーカー)
-#   discipline-marker=<value>  <STATE>/delivered-discipline-<SID> に <value> を書く
-#                              (inject-discipline.sh の配送済みマーカー)
-#   git-dirty-repo             <ケース用 TMPDIR>/repo に git init した work tree を作り、
+#   git-dirty-repo            <ケース用 TMPDIR>/repo に git init した work tree を作り、
 #                              untracked ファイル 1 個 (untracked.txt) を置く
 #
 # 分岐の網羅方針: 要素を出力しうる全分岐を output で持つ。出力しない分岐は、対応表と
@@ -188,8 +186,6 @@ EXCLUDED_SCRIPTS=""
 #   inject-always.sh           SessionStart。自己修復指示 + delivery-note + 実パス行 +
 #                              always-1.md (モデルに依らず同一)
 #   inject-rules-part.sh 2|3   UserPromptSubmit。配送済みマーカー無し → always-<n>.md、
-#                              マーカーあり → 出力なし
-#   inject-discipline.sh       UserPromptSubmit。配送済みマーカー無し → 見出し + discipline.md、
 #                              マーカーあり → 出力なし
 #   inject-temporary.sh        SessionStart / UserPromptSubmit (同 session 未配送) で
 #                              temporary/*.md の連結
@@ -207,8 +203,6 @@ part2.first|inject-rules-part.sh|2|-|output|{"hook_event_name":"UserPromptSubmit
 part2.delivered|inject-rules-part.sh|2|rules-marker=2|none|{"hook_event_name":"UserPromptSubmit","session_id":"${LINT_SESSION_ID}"}
 part3.first|inject-rules-part.sh|3|-|output|{"hook_event_name":"UserPromptSubmit","session_id":"${LINT_SESSION_ID}"}
 part3.delivered|inject-rules-part.sh|3|rules-marker=3|none|{"hook_event_name":"UserPromptSubmit","session_id":"${LINT_SESSION_ID}"}
-discipline.first|inject-discipline.sh|-|-|output|{"hook_event_name":"UserPromptSubmit","session_id":"${LINT_SESSION_ID}"}
-discipline.delivered|inject-discipline.sh|-|discipline-marker=delivered|none|{"hook_event_name":"UserPromptSubmit","session_id":"${LINT_SESSION_ID}"}
 temporary.session-start|inject-temporary.sh|-|-|output-if-temporary|{"hook_event_name":"SessionStart","session_id":"${LINT_SESSION_ID}"}
 temporary.first-prompt|inject-temporary.sh|-|-|output-if-temporary|{"hook_event_name":"UserPromptSubmit","session_id":"${LINT_SESSION_ID}"}
 subagent.any|inject-subagent-rules.sh|-|-|output|{"hook_event_name":"SubagentStart","session_id":"${LINT_SESSION_ID}","agent_id":"lint-agent","agent_type":"general-purpose"}
@@ -292,7 +286,6 @@ echo "== check 1: case table format =="
 is_known_precondition() {
   case "$1" in
     git-dirty-repo | rules-marker=2 | rules-marker=3) return 0 ;;
-    discipline-marker=?*) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -486,9 +479,6 @@ setup_preconditions() {
     case "$setup_token" in
       rules-marker=*)
         : 2>/dev/null > "$setup_state_dir/delivered-rules-${setup_token#rules-marker=}-$LINT_SESSION_ID" || return 1
-        ;;
-      discipline-marker=*)
-        printf '%s' "${setup_token#discipline-marker=}" 2>/dev/null > "$setup_state_dir/delivered-discipline-$LINT_SESSION_ID" || return 1
         ;;
       git-dirty-repo)
         git init -q "$setup_dir/repo" >/dev/null 2>&1 < /dev/null || return 1

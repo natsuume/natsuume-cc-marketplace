@@ -11,12 +11,11 @@
 # auto 以外では何もしない。auto では配送済みマーカーを持たず、long-running session で
 # 方針が薄れないよう UserPromptSubmit のたびに注入する。
 #
-# permission_mode に依らない常時適用ルールと分業規律は、本スクリプトではなく次の
-# スクリプトが配送する:
+# permission_mode に依らない常時適用ルールは、本スクリプトではなく次のスクリプトが
+# 配送する:
 #   - 常時適用ルールの part 1 (always-1.md) … inject-always.sh (SessionStart)
 #   - 常時適用ルールの part 2 / part 3 (always-2.md / always-3.md) … inject-rules-part.sh
 #     (UserPromptSubmit)
-#   - 分業規律 (discipline.md) … inject-discipline.sh (UserPromptSubmit)
 
 if ! command -v jq >/dev/null 2>&1; then
   exit 0

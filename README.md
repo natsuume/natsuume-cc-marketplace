@@ -280,7 +280,6 @@ Claude Code の振る舞い規律 (= agent としての discipline) を配送す
 | **排他系** | `UserPromptSubmit` (`inject-rules-part.sh 3`、part 3/3) | 常時 (`permission_mode` 非依存、session 内初回のプロンプト処理時) | 連続 issue 解決フロー (例: `/goal`) や並列 session 下で同 issue への重複着手を防ぐ。 claim comment の先着判定 (GitHub が付与する `created_at` + 数値 comment id の辞書順) で確保を確定する。 issue 番号か branch 名を挙げた継続の指示 (ユーザのメッセージまたは handoff の文書) がある場合だけ、 claim を経ずに既存の作業 branch で再開する。 branch 名規約 `<prefix>/issue-<N>-<slug>`。 merge による issue close 後の完了時クリーンアップ (ラベル + claim comment の削除) は必須ではなく、行う場合は claim comment の `session=` 値が自分のセッション ID と一致する場合のみ (`session=` を持たない claim comment は自分のものと確認できないため他 session の claim として扱い、削除しない) |
 | **検知系 (gh issue/pr body)** | `PreToolUse` (`hooks.json` 内に inline 定義の type:agent hook を 4 entries) | Bash ツール呼び出し時、 個別 hook の `if: "Bash(gh <cmd>:*)"` filter で `gh issue create` / `gh issue edit` / `gh pr create` / `gh pr edit` 該当時のみ agent subagent を起動 (= hook config 段階の物理 prefilter、 非該当 Bash には影響ゼロ) | 誘導層 (before 系 2.1 / 3.1) で禁止された推奨マーキング / 独断の正当化 / 比較表で勝者決定 / 暗黙の決め打ち = 粒度差 / 「とりあえず」 系 / 暫定マーク残置 / ユーザ判断の先回り代弁 / 受入基準への未承認選択埋め込み を、 `--body inline` / `--body-file PATH` の双方から抽出して semantic 判定 → 違反時 `{"ok": false}` で block。 model はメインセッションのモデルとは独立に、コストと応答時間を抑えるため `claude-sonnet-5-5` に pin (narrow scope と組合せて blast radius を narrow に保つ) |
 | **作業手順系** | `UserPromptSubmit` (`inject-rules-part.sh 3`、part 3/3) | 常時 (session 内初回のプロンプト処理時) | ユーザへの質問は `AskUserQuestion` で行う、軽微な修正を除き spec-first 2 段階 (Phase A: テスト / 設計骨格 → Phase B: 実装本体) で進める |
-| **分業規律** | `UserPromptSubmit` (`inject-discipline.sh`) | 常時 (session 内初回のプロンプト処理時) | メインセッションとワーカーサブエージェントの役割分担、委任時の規律・委任指示の必須要素、エスカレーションフロー |
 | **subagent 向けルール** | `SubagentStart` (`inject-subagent-rules.sh`) | 全 subagent の起動時 | Bash 分解 / 報告の事実性 / 副作用操作の default-deny / エスカレーション定型 の 4 規律 |
 | **暫定ルール** | `SessionStart` + `UserPromptSubmit` (`inject-temporary.sh`) | `hooks/prompts/temporary/*.md` が存在する間 (UserPromptSubmit では未配送分のみ) | Claude Code 側の不具合への一時的な規律。不具合の修正後に md を削除すると配送が止まる |
 | **after 系** | `UserPromptSubmit` (`inject-auto.sh`) | `permission_mode == "auto"` 時のみ | 変更が一段落したら commit → push → PR 作成 → (4 条件 hard gate を満たしたら) マージまで自走 |
@@ -300,7 +299,6 @@ Claude Code の振る舞い規律 (= agent としての discipline) を配送す
 | **(inline) type:agent hook × 4** | PreToolUse (matcher: Bash) | 4本の pinned agent hook が対象4 commandを独立 read-only process で評価し、違反時のみ deny する |
 | `inject-auto` | UserPromptSubmit | `permission_mode == "auto"` 時だけ after 系を注入する |
 | `check-uncommitted-on-session-start` | UserPromptSubmit (session 内初回のみ) | auto で未コミット変更を4分類する |
-| `inject-discipline` | UserPromptSubmit | 分業規律を配送する |
 
 ### キーワード
 

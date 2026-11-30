@@ -18,17 +18,11 @@ Claude Code に「個人の開発スタイル」を一括で適用するため�
 | **during 系** | `UserPromptSubmit` (inject-rules-part.sh 2、part 2/3) | 常時 (`permission_mode` 非依存、session 内初回のプロンプト処理時) | 実装は自走、 設計 / 仕様 (= issue 起票時の壁打ちで決まっているはずの内容) の再確認では止まらない。 ただし issue 未明記の要件発見 / 大きな後戻り判断では止まる |
 | **排他系** | `UserPromptSubmit` (inject-rules-part.sh 3、part 3/3) | 常時 (`permission_mode` 非依存、session 内初回のプロンプト処理時) | 連続 issue 解決フロー (例: `/goal`) や並列 session 下で同 issue への重複着手を防ぐ。 claim 用のスクリプト (`skills/issue-start/scripts/claim-issue.sh`) が claim comment の先着判定 (GitHub が付与する `created_at` + 数値 comment id の辞書順) で確保を確定し、 常時注入ルールはスクリプトの呼び出し方と exit code ごとの対応を配送する。 claim comment 本文の `session=<セッションID>` により誰の claim かを識別する (`session=` を持たない claim は自分のものと確認できないため他 session 扱いで削除禁止) |
 | **作業手順系** | `UserPromptSubmit` (inject-rules-part.sh 3、part 3/3) | 常時 (session 内初回のプロンプト処理時) | ユーザへの質問は `AskUserQuestion` で行う、 軽微な修正を除き spec-first 2 段階 (Phase A: テスト / 設計骨格 → Phase B: 実装本体) で進める |
-| **分割配送** | `SessionStart` (inject-always.sh、part 1 のみ) + `UserPromptSubmit` (inject-rules-part.sh × 2 / inject-discipline.sh) | 常時 (UserPromptSubmit 側の各要素は session ごとに at-most-once) | 常時ルールと分業規律は、メインセッションのモデルに依らず同じ 1 版を配送する。SessionStart で常時ルールの part 1 (`always-1.md`) のみ注入し、残りの part (`always-2.md` / `always-3.md`) と分業規律 (`discipline.md`) は UserPromptSubmit の最初のプロンプト処理時に別要素として個別配送する (1 要素の `additionalContext` を 8K 字以下に保つための分割)。UserPromptSubmit 側の各要素は配送済みマーカーで 1 度だけ配送し、SessionStart のたびにマーカーをリセットして再配送する |
+| **分割配送** | `SessionStart` (inject-always.sh、part 1 のみ) + `UserPromptSubmit` (inject-rules-part.sh × 2) | 常時 (UserPromptSubmit 側の各要素は session ごとに at-most-once) | 常時ルールは、メインセッションのモデルに依らず同じ 1 版を配送する。SessionStart で常時ルールの part 1 (`always-1.md`) のみ注入し、残りの part (`always-2.md` / `always-3.md`) は UserPromptSubmit の最初のプロンプト処理時に別要素として個別配送する (1 要素の `additionalContext` を 8K 字以下に保つための分割)。UserPromptSubmit 側の各要素は配送済みマーカーで 1 度だけ配送し、SessionStart のたびにマーカーをリセットして再配送する |
 | **検知系 (gh issue/pr body)** | `PreToolUse` (hooks.json inline `type: agent` 4 entries) | `gh issue create` / `gh issue edit` / `gh pr create` / `gh pr edit` の literal head にだけ反応し、非該当 Bash では model を起動しない | 誘導層 (before 系 2.1 / 3.1) の禁止表現を semantic 判定し違反時 block。`gh pr create` だけ closing keyword も検証する。claude-sonnet-5-5 pin |
 | **after 系** | `UserPromptSubmit` (inject-auto.sh) | `permission_mode == "auto"` | 変更が一段落したら commit → push → PR 作成 → (4 条件 hard gate を満たしたら) マージまで自走 |
 
 加えて、auto セッションで `UserPromptSubmit` 初回発火時に cwd の未コミット変更を分類確認する独立 hook (`check-uncommitted-on-session-start.sh`) を併走させます。
-
-### モデル分業の前提
-
-メインセッションと、実装・調査・一括修正等のワーカーサブエージェントは Opus 5.5 で動かします。メインセッションが Opus 5.5 なら、ワーカーは model 未指定でメインセッションのモデルを継承させます。メインセッションが Opus 系以外のモデルで動いている場合 (または env 等で継承先が Opus 以外になる場合) は、ワーカーの起動で `model: "opus"` を明示させます。Sonnet に pin するのは codex 系 runner と検知層の `type: agent` hook のような定型 runner に限ります。
-
-配送する規律 (常時適用ルール・分業規律) は、メインセッションのモデルに依らず同一です。
 
 ## インストール
 
@@ -67,8 +61,8 @@ claude plugin install agent-discipline@natsuume-plugins
 
 - 常時ルールの part 1/3 (`always-1.md`) を、配送メモと組み合わせて `additionalContext` として注入する。組み立て順は、自己修復指示 (persisted-output として退避された場合に退避ファイルを Read で全文読了させる 1 文、スクリプト内定数 `SELF_HEAL`) + 空行 + `delivery-note.md` + 改行 + 実行時に解決した prompts ディレクトリの絶対パス 1 行 (`(参照パス) <prompts dir>`) + 空行 + `always-1.md`
 - 注入内容はメインセッションのモデルに依らず同一である。stdin (hook input JSON) から読むのは `hook_event_name` と `session_id` のみで、`.model` と `transcript_path` は読まない
-- 残りの part (`always-2.md` / `always-3.md`) と分業規律 (`discipline.md`) は本スクリプトの責務外で、UserPromptSubmit の `inject-rules-part.sh` / `inject-discipline.sh` が個別要素として配送する
-- **配送済みマーカーのリセット**: `session_id` が非空なら、UserPromptSubmit 側の配送済みマーカー (`${TMPDIR:-/tmp}/agent-discipline-state/` 配下の `delivered-rules-2-<sid>` / `delivered-rules-3-<sid>` / `delivered-discipline-<sid>`) を SessionStart のたびに無条件で削除する (`resume` / `clear` / `compact` でも全要素を再配送するため)
+- 残りの part (`always-2.md` / `always-3.md`) は本スクリプトの責務外で、UserPromptSubmit の `inject-rules-part.sh` が個別要素として配送する
+- **配送済みマーカーのリセット**: `session_id` が非空なら、UserPromptSubmit 側の配送済みマーカー (`${TMPDIR:-/tmp}/agent-discipline-state/` 配下の `delivered-rules-2-<sid>` / `delivered-rules-3-<sid>`) を SessionStart のたびに無条件で削除する (`resume` / `clear` / `compact` でも全要素を再配送するため)
 - **8K ガード**: additionalContext を組み立てた後の全文文字数を計測し、8,000 字を超える場合は (i) 実パス行を落として再計測 → (ii) それでも超える場合は delivery-note 全体を落として再計測、の順で段階的に縮退する。自己修復指示とルール本文 (`always-1.md`) はいかなる場合も落とさない。文字数は bash 組み込みの `${#変数}` で数えるため hook を実行する環境の locale に従い、UTF-8 locale では文字数、C / POSIX 等の単一バイト locale ではバイト数になる (単一バイト locale では日本語の payload が 8,000 を超え、縮退が発動する)。`wc -m` 等の外部コマンドは locale の扱いが実装 (GNU / BSD / uutils coreutils) によって異なるため使わない
 - `SessionStart` は `startup` 以外に `resume` / `clear` / `compact` でも発火するため同一セッション内で複数回呼ばれる可能性があるが、注入内容は static なので重複しても害は無い (毎回コンテキストトークンを再消費する点に留意)
 - 入力 JSON から `hook_event_name` を読み取り `hookSpecificOutput.hookEventName` に同じ値を設定 (誤った既定値で別 event の文脈に誘導しないため)
@@ -118,18 +112,6 @@ claude plugin install agent-discipline@natsuume-plugins
 - part 3 の配送時だけ、本文の `{{CLAIM_ISSUE_SCRIPT_PATH}}` を `skills/issue-start/scripts/claim-issue.sh` の正規化した絶対パス (`..` を含まない) に置き換える。スクリプトが無い場合は、プレースホルダを含む行全体を「claim 用のスクリプトが見つからないため、issue への着手をせずユーザーに報告する。」に置き換え、part 3 の他の rule はそのまま配送する。パスに awk・正規表現のメタ文字が含まれてもそのまま埋め込み、プレースホルダを囲む single quote に合わせてパスの `'` は `'\''` に置き換える
 - マーカー不在時は `always-<n>.md` を注入し、出力 JSON の生成に成功した後でマーカーを書く (先にマーカーを書くと、本文読取失敗時に当該要素が session 中永久欠落する)。マーカーの書込は同一ディレクトリ内 temp file → `mv` の atomic 書込にする
 - `jq` 不在 / 不正 JSON 入力 / `hook_event_name` か `session_id` が空の場合は無音 `exit 0`。`always-<n>.md` が読めない・空の場合と、part 3 のプレースホルダの置き換えが失敗した場合も無音 `exit 0` でマーカーは書かない (次プロンプトで再試行)
-
-#### inject-discipline
-
-**ファイル**: `hooks/scripts/inject-discipline.sh`
-**イベント**: `UserPromptSubmit`
-
-**動作**:
-
-- 分業規律を at-most-once で独立要素として配送する。注入内容は見出し `# agent-discipline: 分業規律` + 空行 + `discipline.md` の本文で、メインセッションのモデルに依らず同一である
-- マーカー `${TMPDIR:-/tmp}/agent-discipline-state/delivered-discipline-<session_id>` が存在すれば (内容は問わない) 即 `exit 0`
-- マーカー不在時は分業規律を注入し、出力 JSON の生成に成功した後でマーカー (内容 `delivered`) を書く。マーカーの書込は同一ディレクトリ内 temp file → `mv` の atomic 書込にする
-- `jq` 不在 / 不正 JSON 入力 / `hook_event_name` か `session_id` が空の場合は無音 `exit 0`。`discipline.md` が読めない・空の場合も無音 `exit 0` でマーカーは書かない (次プロンプトで再試行)
 
 #### inject-auto
 
@@ -291,7 +273,7 @@ issue の着手・実装開始フェーズの手順をガイドします: pick-u
 **ファイル**: `scripts/lint-prompt-sync.sh` (plugin 直下、`hooks/` 配下ではない)
 **呼び出し元**: `.github/workflows/agent-discipline-prompt-lint.yml`
 
-**動作** (5 チェック構成):
+**動作** (4 チェック構成。番号は 1・2・3・5 で、4 は欠番):
 
 - **チェック 1 (常時適用ルール 3 part の rule ID セット)**: `hooks/prompts/always-{1,2,3}.md` から `<!-- rule:<id> -->` コメントの ID 集合を抽出する。いずれかの part からマーカーが 1 件も抽出できなければ fail する。まず各 part ファイル単体で rule ID マーカーが重複していないこと (`uniq -d` で検出。part 間ペアワイズ検査は自分自身と比較しないため単一ファイル内の重複を検出できず、和集合化がそれを無音で吸収してしまう盲点への対処) を検証し、次に 3 part 間で rule ID が重複していないこと (part 分割は rule 境界で行う契約) をペアワイズに検証する。いずれかで重複があれば fail する。さらに 3 part の和集合を、スクリプト内定数 `EXPECTED_ALWAYS_RULE_IDS` (常時適用ルールが持つべき rule ID 8 個の正本) と順序に依らず比較し、欠落・過剰のどちらかがあれば差分 ID を列挙して fail する。3 part の和集合はチェック 5 の母集合になる。ルール本文の表現差 (意味的ドリフト) は検出対象外とし、PR レビューでの目視確認に委ねる
 - **チェック 2 (hooks.json 4 entries 共通ブロック一致)**: 抽出・正規化・比較より前に **前提検証** を行う — `hooks/hooks.json` の `type: agent` entry 数がスクリプト内定数 `EXPECTED_AGENT_ENTRIES` (= 4) と一致すること、および各 entry の `.prompt` が非空文字列であることを検証し、いずれか不成立なら fail する (entry 数の増減や prompt 欠落という前提崩壊時に、空同士の一致などで pass 側へ倒れることを防ぐ)。前提検証を通過した後、4 つの `type: agent` entry (`gh issue create` / `gh issue edit` / `gh pr create` / `gh pr edit`) の `prompt` から、entry 固有部分を除いた「共通ブロック」が一致するか検証する。entry 固有部分として除去する対象は 3 種類:
@@ -300,9 +282,8 @@ issue の着手・実装開始フェーズの手順をガイドします: pick-u
   3. `gh pr create` / `gh pr edit` が共有する PR 固有の判定原則追加文 (「PR body で commit/discussion 経由でユーザ承認が明示されている文脈は禁止対象外」)。除去より前に、除去対象の文言が PR 系 2 entries それぞれに実在することを検証し、実在しなければ fail する
   正規化後の 4 entries が byte-identical でなければ diff 形式で乖離箇所を報告して fail する
 - **チェック 3 (gh pr create Step 3 ブロック構造チェック)**: チェック 2 の `norm_b` は `gh pr create` entry 固有の Step 3 (Closes 検証) ブロックを共通ブロック比較の対象外とするため丸ごと除去する。そのため Step 3 の判定手順がどのように破損しても、開始・終了の見出しパターンさえ残っていれば除去は成功し共通ブロック比較 (チェック 2) は pass してしまう (false pass)。これを埋めるため、除去される前の raw prompt から Step 3 ブロックを独立に抽出し、スクリプト内定数の必須キーワードリスト (`` `<cwd>/.git` ``、`gitdir:`、`ref: refs/heads/`、`issue-<数字>`、`closing keyword`、`境界一致`、`判定不能として通過する (fail-open)`、の 7 要素) をすべて含むかを検証する。期待構造のソース・オブ・トゥルースは README 等の外部文書ではなくスクリプト内定数とし、判定ロジックの意味的な等価性までは検証しない構造スモークチェックである旨を明記している (欠落があれば diff ではなく欠落キーワードの一覧を報告して fail する)
-- **チェック 4 (分業規律の rule ID セット)**: `hooks/prompts/discipline.md` から、チェック 1 と同じ抽出方式で `<!-- rule:<id> -->` の ID 集合を抽出する。ファイル内で rule ID が重複していないことを検証し、ID 集合をスクリプト内定数 `EXPECTED_DISCIPLINE_RULE_IDS` (`role-split` / `delegation-rules` / `delegation-instruction` / `escalation` の 4 個。分業規律が持つべき rule ID の正本) と順序に依らず比較する。重複・欠落・過剰のいずれかがあれば fail する
 - **チェック 5 (subagent-rules.md の rule ID サブセット検査)**: `hooks/prompts/subagent-rules.md` の `rule:` プレフィクスの ID 集合が `always-{1,2,3}.md` の和集合 (チェック 1 で抽出・重複検査済みの集合) に含まれるかを片方向で検証する。含まれない ID があれば fail する (常時適用ルールにのみ存在する ID は「subagent に配送しない」意図的な選択のため検査しない。`subagent-rule:` プレフィクスのマーカーは対象外)
-- **引数**: なし。**実行位置**: リポジトリルートを前提とする (それ以外や前提ファイル欠如は fail-closed で exit 1)。**依存**: `jq` (CI・ローカルとも前提。不在時は明確なエラーメッセージで exit 1)。**exit code**: 全チェック (1〜5) pass で 0、いずれか fail または実行時エラーで 1
+- **引数**: なし。**実行位置**: リポジトリルートを前提とする (それ以外や前提ファイル欠如は fail-closed で exit 1)。**依存**: `jq` (CI・ローカルとも前提。不在時は明確なエラーメッセージで exit 1)。**exit code**: 全チェック (1・2・3・5) pass で 0、いずれか fail または実行時エラーで 1
 - POSIX sh (`#!/bin/sh`) で記述しており `dash` でも動作する。ローカルでリポジトリルートから直接実行できる (`./plugins/agent-discipline/scripts/lint-prompt-sync.sh`)
 
 #### lint-payload-size.sh
@@ -314,7 +295,7 @@ issue の着手・実装開始フェーズの手順をガイドします: pick-u
 
 **動作**:
 
-- **対象と分岐**: 対象スクリプト × 分岐 × 期待 (出力あり / 出力なし) の対応表をスクリプト内定数 `CASE_TABLE` として持つ。対象は `inject-always.sh` / `inject-rules-part.sh` (part 2・part 3) / `inject-discipline.sh` / `inject-temporary.sh` / `inject-subagent-rules.sh` / `inject-auto.sh` / `check-uncommitted-on-session-start.sh`。additionalContext を出力しない hook script は検査対象外リスト `EXCLUDED_SCRIPTS` に置く (現在は該当なし)。`inject-rules-part.sh` / `inject-discipline.sh` は初回配送 (出力あり) と配送済みマーカー存在時 (出力なし) の分岐を検査する。`inject-temporary.sh` は `hooks/prompts/temporary/*.md` の実在ファイルを連結した現物を測り、temporary md が 0 件なら「出力なし」を期待する
+- **対象と分岐**: 対象スクリプト × 分岐 × 期待 (出力あり / 出力なし) の対応表をスクリプト内定数 `CASE_TABLE` として持つ。対象は `inject-always.sh` / `inject-rules-part.sh` (part 2・part 3) / `inject-temporary.sh` / `inject-subagent-rules.sh` / `inject-auto.sh` / `check-uncommitted-on-session-start.sh`。additionalContext を出力しない hook script は検査対象外リスト `EXCLUDED_SCRIPTS` に置く (現在は該当なし)。`inject-rules-part.sh` は初回配送 (出力あり) と配送済みマーカー存在時 (出力なし) の分岐を検査する。`inject-temporary.sh` は `hooks/prompts/temporary/*.md` の実在ファイルを連結した現物を測り、temporary md が 0 件なら「出力なし」を期待する
 - **閾値 (2 段階)**: 要素が 8,000 字 (`PAYLOAD_LIMIT_CHARS`) を超えたら FAIL (exit 1)。7,800 字 (`PAYLOAD_WARN_CHARS`) を超え 8,000 字以下なら WARN を出すが exit code には影響しない。文字数は Unicode code point 数 (`wc -m` を UTF-8 ロケールで実行した値と同じ) で数える
 - **fail-closed**: 対応表で「出力あり」の分岐で出力が無い・JSON として parse できない・`additionalContext` が空、「出力なし」の分岐で出力がある、対象スクリプトが exit 0 以外で終わる、といった場合はサイズ 0 として pass させず FAIL にする。加えて、`hooks.json` の `type: command` エントリと対応表 (と検査対象外リスト `EXCLUDED_SCRIPTS`) を照合し、注入スクリプトの追加・登録解除に対応表が追従していない場合も FAIL にする
 - **隔離**: `mktemp -d` の隔離ディレクトリをケースごとの `TMPDIR` として対象スクリプトを実行し、実システムの `${TMPDIR:-/tmp}/agent-discipline-state` には読み書きしない。隔離ディレクトリは終了時に削除する
@@ -327,7 +308,7 @@ issue の着手・実装開始フェーズの手順をガイドします: pick-u
 
 **ファイル**: `.github/workflows/agent-discipline-prompt-lint.yml`
 
-`always-1.md` / `always-2.md` / `always-3.md` / `hooks.json` / `discipline.md` / `subagent-rules.md` / `hooks/prompts/` 配下の全 md (`temporary/` を含む) / `hooks/scripts/` 配下の全ファイル / lint スクリプト 2 本 / 本 workflow 自身のいずれかが変更された `push` (master 向け) / `pull_request` でのみ発火し、`ubuntu-latest` 上で `actions/checkout@v4` の後に `lint-prompt-sync.sh` と `lint-payload-size.sh` を実行する。ubuntu-latest には `jq` と `git` が標準搭載されているため追加のセットアップ step は無い。
+`always-1.md` / `always-2.md` / `always-3.md` / `hooks.json` / `subagent-rules.md` / `hooks/prompts/` 配下の全 md (`temporary/` を含む) / `hooks/scripts/` 配下の全ファイル / lint スクリプト 2 本 / 本 workflow 自身のいずれかが変更された `push` (master 向け) / `pull_request` でのみ発火し、`ubuntu-latest` 上で `actions/checkout@v4` の後に `lint-prompt-sync.sh` と `lint-payload-size.sh` を実行する。ubuntu-latest には `jq` と `git` が標準搭載されているため追加のセットアップ step は無い。
 
 ## 設計上の選択
 
@@ -369,7 +350,6 @@ agent-discipline/
 │   │   ├── always-3.md
 │   │   ├── auto-mode.md
 │   │   ├── delivery-note.md
-│   │   ├── discipline.md
 │   │   ├── subagent-rules.md
 │   │   ├── temporary/
 │   │   │   └── askuserquestion-preview-workaround.md
@@ -378,7 +358,6 @@ agent-discipline/
 │       ├── check-uncommitted-on-session-start.sh
 │       ├── inject-always.sh
 │       ├── inject-auto.sh
-│       ├── inject-discipline.sh
 │       ├── inject-rules-part.sh
 │       ├── inject-subagent-rules.sh
 │       ├── inject-temporary.sh
@@ -398,7 +377,7 @@ agent-discipline/
 └── README.md
 ```
 
-`always-1.md` / `always-2.md` / `always-3.md` は 1 つの常時適用ルールセットを rule 境界で 3 分割したもので、part 1 を SessionStart、part 2 / 3 を UserPromptSubmit で配送します。`discipline.md` は分業規律で、UserPromptSubmit で配送します。いずれもメインセッションのモデルに依らず同じファイルを配送します。`delivery-note.md` は SessionStart で part 1 の前に置く配送メモ (分割配送の告知と、context に見当たらない場合の自己修復手順) です。`temporary/` は問題修正までの一時規律ディレクトリで、中身の md を削除すると注入が消えます。
+`always-1.md` / `always-2.md` / `always-3.md` は 1 つの常時適用ルールセットを rule 境界で 3 分割したもので、part 1 を SessionStart、part 2 / 3 を UserPromptSubmit で配送します。いずれもメインセッションのモデルに依らず同じファイルを配送します。`delivery-note.md` は SessionStart で part 1 の前に置く配送メモ (分割配送の告知と、context に見当たらない場合の自己修復手順) です。`temporary/` は問題修正までの一時規律ディレクトリで、中身の md を削除すると注入が消えます。
 
 `.github/workflows/agent-discipline-prompt-lint.yml` (リポジトリ直下、plugin 配布に含まれない CI 専用 workflow) が `scripts/lint-prompt-sync.sh` と `scripts/lint-payload-size.sh` を呼び出します。
 
@@ -432,7 +411,7 @@ agent-discipline/
 - **pin 更新後の実機確認**: 存在しないモデル名を pin しても hook はエラーにならないため、 pin を更新したら、 4 本の hook (`gh issue create` / `gh issue edit` / `gh pr create` / `gh pr edit`) それぞれについて、 禁止表現を含む本文で block されることと、 問題の無い本文で通過することを実機で確認する。 GitHub に投稿しないよう、 リポジトリ外の使い捨てディレクトリの `.claude/settings.json` に hooks.json と同じ hook を置き、 PATH の先頭に何もしない偽の `gh` を置いたうえで、 そのディレクトリで `claude -p` に各 command を実行させて hook の判定を見る
 - **check-uncommitted の発火タイミング制約**: 最初のプロンプト時点で worktree が clean だと、 同 session 中に後から発生した未コミット変更は検知しない (上記参照)
 - **配送済みマーカーは OS の tmp cleanup による自然消去のみ**: `${TMPDIR:-/tmp}/agent-discipline-state/` 配下の配送済みマーカーに明示的な保持期間 (retention) 処理は無く、`check-uncommitted-on-session-start.sh` が使う `agent-discipline-markers/` とは別 namespace を使う
-- **compact 直後のギャップ**: `SessionStart(source=compact)` 後、次のユーザプロンプトまでは part 1 要素 (delivery-note + `always-1.md`) のみが再注入され、残りの要素 (part 2/3・分業規律) は再配送されない (`UserPromptSubmit` はユーザプロンプトでしか発火しないため)。compact 後に agentic loop が自動継続する経路では、この間の推論は part 1 の delivery-note (自己修復指示) と compact summary 内の痕跡に依存する。常時ルールと分業規律を単一要素に連結する構成でも同経路では persisted-output (2KB プレビュー) しか届かないため、分割配送による劣化ではない
+- **compact 直後のギャップ**: `SessionStart(source=compact)` 後、次のユーザプロンプトまでは part 1 要素 (delivery-note + `always-1.md`) のみが再注入され、残りの要素 (part 2/3・part 3/3) は再配送されない (`UserPromptSubmit` はユーザプロンプトでしか発火しないため)。compact 後に agentic loop が自動継続する経路では、この間の推論は part 1 の delivery-note (自己修復指示) と compact summary 内の痕跡に依存する。常時ルール全文を単一要素に連結する構成でも同経路では persisted-output (2KB プレビュー) しか届かないため、分割配送による劣化ではない
 - **exactly-once は保証しない**: hook 出力に配送 ACK が無いため、マーカー書込後に配送が失われた場合の再送はできない (SessionStart での全マーカーリセットが回復手段)。逆に TMPDIR 掃除等でマーカーが消えた場合は再配送される (重複は無害)
 
 ## 関連情報

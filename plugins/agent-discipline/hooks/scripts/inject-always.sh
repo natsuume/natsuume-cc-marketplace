@@ -6,20 +6,18 @@
 #
 # ## 分割配送
 #
-# 常時ルール全文と分業規律を 1 つの additionalContext に連結すると、Claude Code の inline
+# 常時ルール全文を 1 つの additionalContext に連結すると、Claude Code の inline
 # 配送閾値 (約 9〜10K 文字/要素) を超えて persisted-output (2KB プレビューのみ) に劣化する。
 # 本スクリプトは SessionStart で part 1 (delivery-note + always-1.md) のみを注入し、
 # 残りは UserPromptSubmit の別スクリプトが最初のユーザプロンプト処理時に個別の要素として
 # 配送する (本スクリプトの責務外):
 #   - always-2.md / always-3.md … inject-rules-part.sh
-#   - 分業規律 (discipline.md) … inject-discipline.sh
 #
 # ## 配送済みマーカーの削除
 #
 # UserPromptSubmit 側の配送済みマーカー (`${TMPDIR:-/tmp}/agent-discipline-state/` 配下の
-# `delivered-rules-2-<session_id>` / `delivered-rules-3-<session_id>` /
-# `delivered-discipline-<session_id>`) を、session_id が非空なら SessionStart のたびに
-# 無条件で削除する (`startup` 以外に `resume` / `clear` / `compact` でも発火するため、
+# `delivered-rules-2-<session_id>` / `delivered-rules-3-<session_id>`) を、session_id が
+# 非空なら SessionStart のたびに無条件で削除する (`startup` 以外に `resume` / `clear` / `compact` でも発火するため、
 # 全要素を毎回再配送する)。
 #
 # ## 自己修復指示
@@ -47,7 +45,7 @@
 # delivery-note.md と always-1.md は、先頭の保守者向け HTML コメントと直後の空行を除いた本文を
 # 使う (lib/prompt-body.sh の read_agent_discipline_prompt)。
 #
-# delivery-note.md は常時ルール・分業規律が複数メッセージに分割配送される旨の短い前置き、
+# delivery-note.md は常時ルールが複数メッセージに分割配送される旨の短い前置き、
 # `(参照パス)` 行は実行時に解決した prompts ディレクトリの絶対パスである。実パスは実行環境
 # 依存で長さが非有界のため、組み立てた全文の文字数を計測し、8,000 を超える場合は
 #   (i) 実パス行を落として再計測 → (ii) それでも超える場合は delivery-note 全体を落として再計測
@@ -114,7 +112,6 @@ if [ -n "$SAFE_SESSION_ID" ]; then
   rm -f \
     "$STATE_DIR/delivered-rules-2-$SAFE_SESSION_ID" \
     "$STATE_DIR/delivered-rules-3-$SAFE_SESSION_ID" \
-    "$STATE_DIR/delivered-discipline-$SAFE_SESSION_ID" \
     2>/dev/null
 fi
 
