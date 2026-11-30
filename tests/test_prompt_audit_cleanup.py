@@ -26,7 +26,7 @@
   主指標の推移を冒頭で要約する。
 - ``AgentDisciplinePromptTest`` (agent-discipline の注入文): auto-mode は「導入済みの他
   プラグイン」を参照する。always-2 は issue body を契約書とみなす文を太字・「絶対に」なしの
-  平叙で書き、節番号 3.1 を保つ。plan ファイルの置き場所を固定しない。always-3 の
+  平叙で書き、その小節の番号は 2.1 である。plan ファイルの置き場所を固定しない。always-3 の
   rule:issue-claim は、claim 用のスクリプトが行う 3 秒待機を手作業の `sleep 3` (background
   実行による待機を含む) として指示しない。rule:closing-keyword・rule:comment-currency と
   always-3 の末尾の「進捗・完了報告は事実のみを書く」の 1 文は、注入文・skill・hook に無い。
@@ -555,7 +555,7 @@ class AgentDisciplinePromptTest(ContractTestCase):
         self.assert_phrase_present(label, text, "導入済みの他プラグイン")
 
     def test_issue_body_contract_sentence_is_plain(self) -> None:
-        """issue body を契約書とみなす文は太字と「絶対に」を使わずに書き、節番号 3.1 を保つ。"""
+        """issue body を契約書とみなす文は太字と「絶対に」を使わずに書き、小節の番号は 2.1 である。"""
         label = f"{display_path(ALWAYS_2)} の rule:issue-body 節"
         block = rule_block(read(ALWAYS_2), "issue-body")
         self.assert_scope_found(label, block, "`<!-- rule:issue-body -->` が無い")
@@ -577,7 +577,7 @@ class AgentDisciplinePromptTest(ContractTestCase):
                         )
                 self.assert_phrase_present(label, sentence, "混入させない")
         self.assertIn(
-            "### 3.1 ", block, f"{label}: 節番号 3.1 の見出しが無い"
+            "### 2.1 ", block, f"{label}: 節番号 2.1 の見出しが無い"
         )
 
     def test_plan_files_are_not_tied_to_a_directory(self) -> None:

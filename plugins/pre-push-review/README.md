@@ -19,7 +19,7 @@ Linked worktree では marker、launch attestation、tombstone を main `.git` �
 
 ## バージョン
 
-v7.1.1
+v7.1.2
 ## インストール
 
 ```bash

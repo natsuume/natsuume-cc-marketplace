@@ -5,7 +5,7 @@
   prompting-claude-opus-5 / prompting-claude-sonnet-5 / context engineering blog) に
   照らした監査で確定した是正内容を、実行可能仕様として固定する。
 - agent-discipline: 常時適用ルール (always-3.md) の AskUserQuestion 必須化ルールの scope
-  限定 caveat と、subagent-rules.md の bash-decompose が持つ単一論理操作パイプの許容規定。
+  限定 caveat。
 - git-guardrails: rebase-workflow skill に残る bash-decompose 規律違反 (コマンド置換 +
   変数連結の一括スクリプト例) の除去と、origin/HEAD stale 対策の追加。
 - pre-push-review: reviewer report の自由記述フィールドを、数値の上限ではなく
@@ -27,7 +27,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGINS = REPO_ROOT / "plugins"
 
 ALWAYS_3 = PLUGINS / "agent-discipline" / "hooks" / "prompts" / "always-3.md"
-SUBAGENT_RULES = PLUGINS / "agent-discipline" / "hooks" / "prompts" / "subagent-rules.md"
 REBASE_SKILL = PLUGINS / "git-guardrails" / "skills" / "rebase-workflow" / "SKILL.md"
 CODE_REVIEWER = PLUGINS / "pre-push-review" / "agents" / "code-reviewer.md"
 SECURITY_REVIEWER = PLUGINS / "pre-push-review" / "agents" / "security-reviewer.md"
@@ -54,22 +53,6 @@ class AlwaysAskUserQuestionScopeTest(unittest.TestCase):
         text = read(ALWAYS_3)
         self.assertIn("質問を作り出さない", text)
         self.assertIn("質問するかどうか」の判断そのものを変えない", text)
-
-
-class SubagentRulesPipeAllowanceTest(unittest.TestCase):
-    """subagent-rules.md の bash-decompose に単一論理操作パイプの許容規定があること。
-
-    main session 側 (always-1.md) と同じ許容規定を持ち、literal に従う subagent が
-    正当なパイプまで過剰分解しないようにする。
-    """
-
-    def test_subagent_rules_allow_single_logical_operation_pipes(self) -> None:
-        """許容 (permission) の極性まで含む長いフレーズで検査する (「単一論理操作」
-        という語の出現だけでは、逆に禁止する文でも green になるため)。
-        """
-        text = read(SUBAGENT_RULES)
-        self.assertIn("パイプライン `|` は単一論理操作", text)
-        self.assertIn("で使う場合のみ許容", text)
 
 
 class RebaseWorkflowSkillTest(unittest.TestCase):

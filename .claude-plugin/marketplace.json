@@ -38,7 +38,7 @@
       "name": "pre-push-review",
       "source": "./plugins/pre-push-review",
       "description": "push 前に code / security レビューを強制する",
-      "version": "7.1.1",
+      "version": "7.1.2",
       "keywords": ["push", "review", "quality", "code-review", "security-review", "subagent", "branch-diff", "pr-diff", "parallel"]
     },
     {
@@ -59,7 +59,7 @@
       "name": "update-default-branch",
       "source": "./plugins/update-default-branch",
       "description": "既定ブランチを最新化し gone ブランチを削除する",
-      "version": "0.4.7",
+      "version": "0.4.8",
       "keywords": ["git", "pull", "prune", "branch-cleanup", "merge"]
     },
     {
@@ -73,7 +73,7 @@
       "name": "agent-discipline",
       "source": "./plugins/agent-discipline",
       "description": "作業規律を注入し issue / PR 本文の独断を検知する",
-      "version": "6.0.0",
+      "version": "7.0.0",
       "keywords": ["system-prompt", "discipline", "auto", "issue-driven", "bash", "decompose", "askuserquestion", "permission-mode", "hook", "guardrail", "exclusive-claim", "race-condition", "semantic-validation", "pre-tool-use", "agent-hook"]
     },
     {

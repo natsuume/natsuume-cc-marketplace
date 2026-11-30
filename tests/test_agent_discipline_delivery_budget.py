@@ -16,8 +16,9 @@ UserPromptSubmit (inject-rules-part.sh の part 2/3 配送)、SubagentStart
 3. subagent 配送の additionalContext が、subagent-rules.md の配送本文 (先頭の
    ヘッダコメントを除いた本文) の全体を含むこと
 4. UTF-8 以外の単一バイト locale (C / POSIX) で文字数をバイト数で数える場合、
-   part 1 配送で二段縮退 ((参照パス) 行の除去 → 配送メモ全体の除去) が発動し、
-   自己修復指示とルール本文 (always-1.md の配送本文) だけが配送されること。
+   always-1.md を水増しした plugin の複製に対する part 1 配送で二段縮退
+   ((参照パス) 行の除去 → 配送メモ全体の除去) が発動し、自己修復指示とルール本文
+   (水増しした always-1.md の配送本文) だけが配送されること。
    locale を参照しない ``wc`` を PATH の先頭に置いた場合も同じ結果になること
 5. run_hook の locale 既定値が、import 時に検出した UTF-8 locale へ関数定義時に
    束縛されていること。検出結果のグローバル (UTF8_LOCALE) を None に書き換えても、
@@ -31,6 +32,7 @@ UserPromptSubmit (inject-rules-part.sh の part 2/3 配送)、SubagentStart
 
 from __future__ import annotations
 
+import functools
 import inspect
 import json
 import os
@@ -47,11 +49,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 PROMPTS = REPO_ROOT / "plugins" / "agent-discipline" / "hooks" / "prompts"
 SCRIPTS = REPO_ROOT / "plugins" / "agent-discipline" / "hooks" / "scripts"
 
-ALWAYS_MD = {
-    "always-1.md": PROMPTS / "always-1.md",
-    "always-2.md": PROMPTS / "always-2.md",
-    "always-3.md": PROMPTS / "always-3.md",
-}
 SUBAGENT_MD = PROMPTS / "subagent-rules.md"
 DELIVERY_NOTE_MD = PROMPTS / "delivery-note.md"
 
@@ -259,16 +256,47 @@ def run_hook(
     return data["hookSpecificOutput"]["additionalContext"]
 
 
-def delivery_part1(tmp_dir: str, locale: str | None = UTF8_LOCALE) -> str:
+def delivery_part1(
+    tmp_dir: str,
+    locale: str | None = UTF8_LOCALE,
+    script: Path = INJECT_ALWAYS_SH,
+) -> str:
     """SessionStart (inject-always.sh) が配送する additionalContext (自己修復指示 +
     delivery-note + (参照パス) 行 + always-1.md)。配送内容はモデルに依らない。
 
     locale は run_hook へそのまま渡す (既定は定義時点で束縛された検出済み
     UTF-8 locale。locale fallback 検証だけが None を明示指定し、run_hook に
-    LC_ALL/LANG を設定させず、テストが制御した ambient を継承させる)。
+    LC_ALL/LANG を設定させず、テストが制御した ambient を継承させる)。script は
+    既定でリポジトリの inject-always.sh を使い、locale fallback 検証だけが
+    水増しした複製の inject-always.sh を渡す (copy_hooks_with_padded_always_1 参照)。
     """
     payload = {"session_id": "size-budget-part-1", "hook_event_name": "SessionStart"}
-    return run_hook(INJECT_ALWAYS_SH, payload, tmp_dir, locale=locale)
+    return run_hook(script, payload, tmp_dir, locale=locale)
+
+
+# locale fallback 検証で、複製した always-1.md の配送本文の末尾に足す文。C / POSIX
+# locale では日本語 1 文字を 3 バイトと数えるため、足す文だけで 8,000 バイトを超え、
+# 実際の prompt の長さに依らず inject-always.sh の縮退が発動する。長い 1 行にせず
+# 1 行 1 文にする (awk の実装による行長の制限を受けないため)。
+DEGRADATION_PADDING_SENTENCE = "これは縮退の検査のために足した文である。"
+DEGRADATION_PADDING = "\n".join([DEGRADATION_PADDING_SENTENCE] * 200)
+
+
+def copy_hooks_with_padded_always_1(directory: str) -> Path:
+    """plugin の ``hooks/`` を directory へ複製し、複製した always-1.md の配送本文の
+    末尾に DEGRADATION_PADDING を足して、複製の ``hooks/`` のパスを返す。
+
+    inject-always.sh は自身の場所を基準に ``lib/prompt-body.sh`` と ``../prompts/``
+    の always-1.md・delivery-note.md を読むため、``hooks/`` を丸ごと複製する。
+    always-1.md の先頭のヘッダコメントは変えず、ファイルの末尾に足す。
+    """
+    hooks = Path(directory) / "hooks"
+    shutil.copytree(SCRIPTS.parent, hooks)
+    always_1 = hooks / "prompts" / "always-1.md"
+    always_1.write_text(
+        f"{read(always_1).rstrip()}\n\n{DEGRADATION_PADDING}\n", encoding="utf-8"
+    )
+    return hooks
 
 
 def body_without_leading_comment(text: str) -> str:
@@ -553,26 +581,32 @@ class LocaleFallbackDeliveryTests(unittest.TestCase):
       ため、テスト実行環境の既定 locale には依存しない
     - 対象経路: 段階的縮退ガードを持つ inject-always.sh の part 1 配送のみ。他の
       経路はサイズ計測を持たず locale で挙動が変わらないため対象外
+    - 水増しした複製: inject-always.sh は自身の場所を基準に ``lib/prompt-body.sh``
+      と ``../prompts/`` の always-1.md・delivery-note.md を読む。そこで plugin の
+      ``hooks/`` を一時ディレクトリへ複製し (copy_hooks_with_padded_always_1)、
+      複製した always-1.md の配送本文の末尾に日本語の文 (DEGRADATION_PADDING) を
+      足して、複製した inject-always.sh を実行する。リポジトリのファイルは変えない
     - 期待挙動: 非 UTF-8 locale では hook が日本語 payload をバイト数
-      (UTF-8 で 1 文字 3 バイト前後) で計上するため、現行 payload は必ず
-      8,000 を超え、二段縮退 ((参照パス) 行の除去 → 配送メモ全体の除去) が
+      (UTF-8 で 1 文字 3 バイト前後) で計上する。足した文だけで 8,000 バイトを
+      超えるため、二段縮退 ((参照パス) 行の除去 → 配送メモ全体の除去) が
       発動して ESSENTIAL (自己修復指示 + CORE) だけが配送される。CORE は
-      always-1.md の配送本文 (先頭のヘッダコメントを除いた本文) である。検査は
-      文言の逐語固定ではなく縮退機構の意味的検証とする:
+      水増しした always-1.md の配送本文 (先頭のヘッダコメントを除いた本文) で
+      ある。検査は文言の逐語固定ではなく縮退機構の意味的検証とする:
       (a) hook が正常終了し additionalContext を持つ有効な JSON を返す
       (b) 配送メモ (delivery-note.md) 本文が payload に存在しない
       (c) (参照パス) 行が payload に存在しない
-      (d) CORE (always-1.md の配送本文) が payload に残存する (ESSENTIAL 不落)
+      (d) CORE (水増しした always-1.md の配送本文) が payload に残存する
+          (ESSENTIAL 不落)
       (e) payload が自己修復指示 (「(自己修復)」) で始まる
     - 外部コマンドの実装差への非依存: locale を参照せず code point 数を返す
       ``wc`` の fake (write_locale_ignoring_wc) を PATH の先頭に置いた状態でも
       (a)〜(e) が成り立つことを検査する。hook の計上が外部の ``wc`` の実装
       (GNU / BSD / uutils coreutils) に左右されないことを、uutils coreutils の
       無い環境でも確かめるため
-    - 前提の明示: 本検査は「バイト計上では現行 payload が必ず予算を超える」
-      という現行サイズを前提とする。payload がバイト計上でも 8,000 以下まで
-      縮小した場合は縮退が発動せず (b)(c) が red になるため、その時点で本
-      契約を見直す
+    - 水増しする理由: 実際の payload はバイト計上でも 8,000 以下になることがあり、
+      その場合は縮退が発動しない。縮退の仕組みは実際の prompt の長さに依らず検査
+      するため、それ自体で予算を超える文を足した複製を使う。足す文が 8,000
+      バイトを超えることは、各テストが hook を実行する前に確かめる
     - skip 境界: 制御用の単一バイト locale (C / POSIX) がホストで確認できない
       場合 (detect_non_utf8_locale が None) のみ、理由付きの明示 skip とする。
       locale 由来の skip 条件はこれ以外に設けない (クラスに付く jq 可用性の
@@ -652,10 +686,25 @@ class LocaleFallbackDeliveryTests(unittest.TestCase):
             f" (stdout: {result.stdout!r}, stderr: {result.stderr!r})",
         )
 
-    def _assert_degraded_to_essential(self, context: str) -> None:
+    def _padded_hooks_copy(self, directory: str) -> Path:
+        """水増しした ``hooks/`` の複製を directory に作り、そのパスを返す。
+
+        足す文 (DEGRADATION_PADDING) がそれ自体で 8,000 バイトを超えることを先に
+        確かめる (超えなければ縮退が発動する前提が成り立たないため)。
+        """
+        padding_bytes = len(DEGRADATION_PADDING.encode("utf-8"))
+        self.assertGreater(
+            padding_bytes,
+            SIZE_BUDGET_UNITS,
+            "always-1.md の複製に足す文が 8,000 バイトを超えない (縮退が発動する前提が成り立たない)",
+        )
+        return copy_hooks_with_padded_always_1(directory)
+
+    def _assert_degraded_to_essential(self, context: str, always_1: Path) -> None:
         """context がバイト計上の二段縮退後の ESSENTIAL のみであること (b)〜(e)。
 
         (a) は run_hook 内の検証 (正常終了・additionalContext 存在) が担う。
+        always_1 は hook が読んだ (水増しした複製の) always-1.md で、(d) に使う。
         """
         note_payload = delivery_note_payload_text()
         self.assertTrue(
@@ -674,7 +723,7 @@ class LocaleFallbackDeliveryTests(unittest.TestCase):
         )
         self.assertEqual(
             [],
-            payload_content_missing(context, ALWAYS_MD["always-1.md"]),
+            payload_content_missing(context, always_1),
             "ルール md の配送本文が縮退で欠落している (ESSENTIAL が不落単位になっていない疑い)",
         )
         self.assertTrue(
@@ -685,20 +734,33 @@ class LocaleFallbackDeliveryTests(unittest.TestCase):
     def test_part1_delivery_degrades_to_essential_under_non_utf8_locale(
         self,
     ) -> None:
-        """part 1 配送がバイト計上の縮退で ESSENTIAL のみになること (a)〜(e)。"""
-        context = self._deliver_under_non_utf8_locale(delivery_part1)
-        self._assert_degraded_to_essential(context)
+        """水増しした複製に対する part 1 配送がバイト計上の縮退で ESSENTIAL のみに
+        なること (a)〜(e)。"""
+        with tempfile.TemporaryDirectory() as copy_dir:
+            hooks = self._padded_hooks_copy(copy_dir)
+            builder = functools.partial(
+                delivery_part1, script=hooks / "scripts" / INJECT_ALWAYS_SH.name
+            )
+            context = self._deliver_under_non_utf8_locale(builder)
+            always_1 = hooks / "prompts" / "always-1.md"
+            self._assert_degraded_to_essential(context, always_1)
 
     def test_part1_delivery_degrades_even_if_wc_ignores_the_locale(self) -> None:
-        """locale を参照しない ``wc`` が PATH の先頭にあっても、part 1 配送が
-        バイト計上の縮退で ESSENTIAL のみになること (a)〜(e)。"""
-        with tempfile.TemporaryDirectory() as fake_bin:
-            write_locale_ignoring_wc(fake_bin)
-            self._assert_fake_wc_takes_precedence(fake_bin)
-            context = self._deliver_under_non_utf8_locale(
-                delivery_part1, path_prefix=fake_bin
+        """locale を参照しない ``wc`` が PATH の先頭にあっても、水増しした複製に対する
+        part 1 配送がバイト計上の縮退で ESSENTIAL のみになること (a)〜(e)。"""
+        with tempfile.TemporaryDirectory() as copy_dir:
+            hooks = self._padded_hooks_copy(copy_dir)
+            builder = functools.partial(
+                delivery_part1, script=hooks / "scripts" / INJECT_ALWAYS_SH.name
             )
-        self._assert_degraded_to_essential(context)
+            with tempfile.TemporaryDirectory() as fake_bin:
+                write_locale_ignoring_wc(fake_bin)
+                self._assert_fake_wc_takes_precedence(fake_bin)
+                context = self._deliver_under_non_utf8_locale(
+                    builder, path_prefix=fake_bin
+                )
+            always_1 = hooks / "prompts" / "always-1.md"
+            self._assert_degraded_to_essential(context, always_1)
 
 
 class BudgetBoundaryTests(unittest.TestCase):
