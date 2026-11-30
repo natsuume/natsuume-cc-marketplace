@@ -225,4 +225,3 @@ basename の拡張子 (最後の `.` より後ろ) が、ASCII の大文字小�
 ## 関連プラグイン
 
 - [git-guardrails](../git-guardrails/): default branch (master/main) への直接書き込みを deny。 本プラグインは default branch 上の push を git-guardrails に委譲します
-- [agent-discipline](../agent-discipline/): 常時注入ルール `rule:bash-decompose` (Bash コマンド分解) で、 Claude に各コマンドを独立 Bash 呼び出しに分けさせる。 本プラグインの PreToolUse hook は `$(...)` / バッククォート / `bash -c` 等のラッパーの内側にある `git push` を解析せず保守的に deny するため、 1 呼び出し 1 コマンドにすると hook が意図どおり判定できる

@@ -43,7 +43,7 @@
 #
 # 契約:
 #   1. always-{1,2,3}.md それぞれから `<!-- rule:<id> -->` 形式のコメント行
-#      (例: `<!-- rule:bash-decompose -->`) を抽出し、 ID 集合を作る (grep -o
+#      (例: `<!-- rule:design-approval -->`) を抽出し、 ID 集合を作る (grep -o
 #      '<!-- rule:[a-z0-9-]\+ -->' などで抽出し、 `rule:` プレフィクスと `-->` サフィックスを
 #      取り除いた ID 文字列を要素とする)。 抽出結果は重複を保持したまま sort する (2. の
 #      単一ファイル内重複検査が重複保持出力に依存するため、 ここでは sort -u しない)。
@@ -205,8 +205,8 @@
 #   1. チェック 1 と同じ抽出方式 (extract_rule_ids) で subagent-rules.md の rule ID 集合を
 #      抽出する。subagent 固有ブロックのマーカー (subagent-rule: プレフィクス) は
 #      extract_rule_ids のパターンにマッチしないため、自然に検査対象外となる。
-#   2. 抽出できた ID が 1 件も無い場合は fail (チェック 1 と同方針。マーカー形式の変更や
-#      共有ルールの全削除という前提崩壊時に silent pass しない)。
+#   2. 抽出できた ID が 1 件も無い場合は、 検査する ID が無いものとして pass する
+#      (subagent-rules.md が常時適用ルールと共有する rule を持たない構成を許す)。
 #   3. 抽出した各 ID が always-{1,2,3}.md の ID 集合の和集合 (チェック 1 で抽出・
 #      重複検査済みの ids_always.txt) に含まれていれば pass。含まれない ID があれば fail し、
 #      その ID を列挙してエラーメッセージに含める (方向は subagent -> always の片方向のみ。
@@ -238,8 +238,7 @@ SUBAGENT_MD="plugins/agent-discipline/hooks/prompts/subagent-rules.md"
 
 # チェック 1 で always-{1,2,3}.md の和集合と完全一致を検査する、常時適用ルールの
 # rule ID の正本 (1 行 1 ID)。rule の追加・削除・改名は prompt ファイルと同時に更新する。
-EXPECTED_ALWAYS_RULE_IDS="bash-decompose
-design-approval
+EXPECTED_ALWAYS_RULE_IDS="design-approval
 issue-body
 issue-granularity
 autonomy-boundary
@@ -573,23 +572,23 @@ echo "== check 5: subagent rule ID subset (subagent-rules.md ⊆ always-{1,2,3}.
 extract_rule_ids "$SUBAGENT_MD" > "$WORKDIR/ids_subagent.txt"
 
 if [ ! -s "$WORKDIR/ids_subagent.txt" ]; then
-  echo "ERROR: <!-- rule:<id> --> 形式のコメントが 1 件も抽出できませんでした ($SUBAGENT_MD)。マーカー形式の変更、または共有ルールの全削除の可能性があります。" >&2
-  exit 1
-fi
-
-# always-{1,2,3}.md の ID 集合の和集合 (チェック 1 で抽出・重複検査済みの
-# ids_always.txt) に対する片方向の包含検査。comm -23 (sorted 前提) で
-# 「subagent 側にのみ存在する ID」を取り出す。extract_rule_ids は sort 済みの出力を
-# 返すため、そのまま comm に渡せる。
-comm -23 "$WORKDIR/ids_subagent.txt" "$WORKDIR/ids_always.txt" > "$WORKDIR/ids_subagent_orphan.txt"
-
-if [ -s "$WORKDIR/ids_subagent_orphan.txt" ]; then
-  echo "FAIL: $SUBAGENT_MD に、always-{1,2,3}.md の和集合に存在しない rule ID が含まれています (always 側での改名・削除への追従漏れ、または typo):" >&2
-  sed 's/^/  - /' "$WORKDIR/ids_subagent_orphan.txt" >&2
-  overall_fail=1
+  # マーカーが 1 件も無い場合は、検査する ID が無いものとして pass する。
+  echo "OK: $SUBAGENT_MD に <!-- rule:<id> --> 形式のマーカーが無いため、検査する rule ID はありません"
 else
-  subagent_id_count=$(wc -l < "$WORKDIR/ids_subagent.txt" | tr -d ' ')
-  echo "OK: subagent rule IDs (${subagent_id_count} IDs) はすべて always-{1,2,3}.md の和集合に存在します"
+  # always-{1,2,3}.md の ID 集合の和集合 (チェック 1 で抽出・重複検査済みの
+  # ids_always.txt) に対する片方向の包含検査。comm -23 (sorted 前提) で
+  # 「subagent 側にのみ存在する ID」を取り出す。extract_rule_ids は sort 済みの出力を
+  # 返すため、そのまま comm に渡せる。
+  comm -23 "$WORKDIR/ids_subagent.txt" "$WORKDIR/ids_always.txt" > "$WORKDIR/ids_subagent_orphan.txt"
+
+  if [ -s "$WORKDIR/ids_subagent_orphan.txt" ]; then
+    echo "FAIL: $SUBAGENT_MD に、always-{1,2,3}.md の和集合に存在しない rule ID が含まれています (always 側での改名・削除への追従漏れ、または typo):" >&2
+    sed 's/^/  - /' "$WORKDIR/ids_subagent_orphan.txt" >&2
+    overall_fail=1
+  else
+    subagent_id_count=$(wc -l < "$WORKDIR/ids_subagent.txt" | tr -d ' ')
+    echo "OK: subagent rule IDs (${subagent_id_count} IDs) はすべて always-{1,2,3}.md の和集合に存在します"
+  fi
 fi
 
 # ============================================================================
