@@ -275,13 +275,13 @@ Claude Code の振る舞い規律 (= agent としての discipline) を配送す
 | レイヤ | 配送経路 | inject / 発火条件 | 内容 |
 |---|---|---|---|
 | **物理層 (Bash 分解)** | `SessionStart` (`inject-always.sh`、part 1/3) | 常時 | Bash コマンドを最小粒度に分解して PreToolUse hook の取りこぼしを防ぐ |
-| **before 系** | `SessionStart` (`inject-always.sh`、part 1/3: 設計 / 仕様の事前壁打ち) + `UserPromptSubmit` (`inject-rules-part.sh 2`、part 2/3: issue / PR 関連) | 常時 (part 2/3 は session 内初回のプロンプト処理時) | 設計 / 仕様の事前壁打ち + 「思考は自由、 成果物への固定化は要承認」 非対称ルール (2.1) + 自己検知トリガー 8 項目 / 名指し禁止表現、 issue 起票時の `AskUserQuestion` 詳細化 + 起票直前 / pick up 時 self-check + 過去 session 独断の遡及検出 + PR / plan / commit にも同規律を適用 (3.1 / 3.2)、 並列粒度 + sub-issue + `#N` 相互参照、 PR closing keyword 規約 |
+| **before 系** | `SessionStart` (`inject-always.sh`、part 1/3: 設計 / 仕様の事前壁打ち) + `UserPromptSubmit` (`inject-rules-part.sh 2`、part 2/3: issue / PR 関連) | 常時 (part 2/3 は session 内初回のプロンプト処理時) | 設計 / 仕様の事前壁打ち + 「思考は自由、 成果物への固定化は要承認」 非対称ルール (2.1) + 自己検知トリガー 8 項目 / 名指し禁止表現、 issue 起票時の `AskUserQuestion` 詳細化 + 起票直前 / pick up 時 self-check + 過去 session 独断の遡及検出 + PR / plan / commit にも同規律を適用 (3.1 / 3.2)、 並列粒度 + sub-issue + `#N` 相互参照 |
 | **during 系** | `UserPromptSubmit` (`inject-rules-part.sh 2`、part 2/3) | 常時 (`permission_mode` 非依存、session 内初回のプロンプト処理時) | 実装は自走、 設計 / 仕様の再確認では止まらない (= issue 起票時に決まっているはず)。 ただし issue 未明記の要件発見 / 大きな後戻り判断では止まる |
 | **排他系** | `UserPromptSubmit` (`inject-rules-part.sh 3`、part 3/3) | 常時 (`permission_mode` 非依存、session 内初回のプロンプト処理時) | 連続 issue 解決フロー (例: `/goal`) や並列 session 下で同 issue への重複着手を防ぐ。 claim comment の先着判定 (GitHub が付与する `created_at` + 数値 comment id の辞書順) で確保を確定する。 issue 番号か branch 名を挙げた継続の指示 (ユーザのメッセージまたは handoff の文書) がある場合だけ、 claim を経ずに既存の作業 branch で再開する。 branch 名規約 `<prefix>/issue-<N>-<slug>`。 merge による issue close 後の完了時クリーンアップ (ラベル + claim comment の削除) は必須ではなく、行う場合は claim comment の `session=` 値が自分のセッション ID と一致する場合のみ (`session=` を持たない claim comment は自分のものと確認できないため他 session の claim として扱い、削除しない) |
 | **検知系 (gh issue/pr body)** | `PreToolUse` (`hooks.json` 内に inline 定義の type:agent hook を 4 entries) | Bash ツール呼び出し時、 個別 hook の `if: "Bash(gh <cmd>:*)"` filter で `gh issue create` / `gh issue edit` / `gh pr create` / `gh pr edit` 該当時のみ agent subagent を起動 (= hook config 段階の物理 prefilter、 非該当 Bash には影響ゼロ) | 誘導層 (before 系 2.1 / 3.1) で禁止された推奨マーキング / 独断の正当化 / 比較表で勝者決定 / 暗黙の決め打ち = 粒度差 / 「とりあえず」 系 / 暫定マーク残置 / ユーザ判断の先回り代弁 / 受入基準への未承認選択埋め込み を、 `--body inline` / `--body-file PATH` の双方から抽出して semantic 判定 → 違反時 `{"ok": false}` で block。 model はメインセッションのモデルとは独立に、コストと応答時間を抑えるため `claude-sonnet-5-5` に pin (narrow scope と組合せて blast radius を narrow に保つ) |
-| **作業手順系** | `UserPromptSubmit` (`inject-rules-part.sh 2` / `inject-rules-part.sh 3`) | 常時 (session 内初回のプロンプト処理時) | ユーザへの質問は `AskUserQuestion` で行う (part 3/3)、軽微な修正を除き spec-first 2 段階 (Phase A: テスト / 設計骨格 → Phase B: 実装本体) で進める (part 3/3)、説明文書には現在の内容のみを書き経緯を書かない (part 2/3) |
+| **作業手順系** | `UserPromptSubmit` (`inject-rules-part.sh 3`、part 3/3) | 常時 (session 内初回のプロンプト処理時) | ユーザへの質問は `AskUserQuestion` で行う、軽微な修正を除き spec-first 2 段階 (Phase A: テスト / 設計骨格 → Phase B: 実装本体) で進める |
 | **分業規律** | `UserPromptSubmit` (`inject-discipline.sh`) | 常時 (session 内初回のプロンプト処理時) | メインセッションとワーカーサブエージェントの役割分担、委任時の規律・委任指示の必須要素、エスカレーションフロー |
-| **subagent 向けルール** | `SubagentStart` (`inject-subagent-rules.sh`) | 全 subagent の起動時 | Bash 分解 / 報告の事実性 / 副作用操作の default-deny / エスカレーション定型 / 説明は常に最新の内容のみ の 5 規律 |
+| **subagent 向けルール** | `SubagentStart` (`inject-subagent-rules.sh`) | 全 subagent の起動時 | Bash 分解 / 報告の事実性 / 副作用操作の default-deny / エスカレーション定型 の 4 規律 |
 | **暫定ルール** | `SessionStart` + `UserPromptSubmit` (`inject-temporary.sh`) | `hooks/prompts/temporary/*.md` が存在する間 (UserPromptSubmit では未配送分のみ) | Claude Code 側の不具合への一時的な規律。不具合の修正後に md を削除すると配送が止まる |
 | **after 系** | `UserPromptSubmit` (`inject-auto.sh`) | `permission_mode == "auto"` 時のみ | 変更が一段落したら commit → push → PR 作成 → (4 条件 hard gate を満たしたら) マージまで自走 |
 
@@ -294,9 +294,9 @@ Claude Code の振る舞い規律 (= agent としての discipline) を配送す
 | Hook 名 | イベント | 説明 |
 |---------|---------|------|
 | `inject-always` | SessionStart | 常時適用ルールの part 1/3 ((1) Bash 分解、 (2) 設計 / 仕様事前壁打ち + 「思考は自由、 成果物への固定化は要承認」 非対称ルール (2.1) と自己検知トリガー 8 項目 / 名指し禁止表現) を、配送メモと組み合わせて `additionalContext` として注入する。 UserPromptSubmit 側の配送済みマーカーをリセットし、 resume / clear / compact 後も全要素を再配送させる |
-| `inject-rules-part` | UserPromptSubmit (`2` / `3` の 2 entries、 session 内 1 回) | 常時適用ルールの part 2/3 ((3) issue 詳細化と body 全埋め込み規約 + 起票直前 / pick up 時 self-check + 過去 session 独断の遡及検出 + PR / plan / commit へも同規律適用 (3.1 / 3.2)、 (4) issue 粒度と sub-issue + `#N` 関係性、 (5) PR closing keyword、 (6) 自律作業中の判断境界、 (10) 説明は常に最新の内容のみ) と part 3/3 ((7) 連続 issue 解決時の claim comment の先着判定による排他制御、 (8) AskUserQuestion の必須化、 (9) spec-first 2 段階の開発手順) を個別要素として配送する |
+| `inject-rules-part` | UserPromptSubmit (`2` / `3` の 2 entries、 session 内 1 回) | 常時適用ルールの part 2/3 ((3) issue 詳細化と body 全埋め込み規約 + 起票直前 / pick up 時 self-check + 過去 session 独断の遡及検出 + PR / plan / commit へも同規律適用 (3.1 / 3.2)、 (4) issue 粒度と sub-issue + `#N` 関係性、 (6) 自律作業中の判断境界) と part 3/3 ((7) 連続 issue 解決時の claim comment の先着判定による排他制御、 (8) AskUserQuestion の必須化、 (9) spec-first 2 段階の開発手順) を個別要素として配送する |
 | `inject-temporary` | SessionStart / UserPromptSubmit | `hooks/prompts/temporary/*.md` の暫定ルールを、 SessionStart では全件、 UserPromptSubmit では同 session の未配送分だけ配送する |
-| `inject-subagent-rules` | SubagentStart | 全 subagent に `subagent-rules.md` (5 規律) を注入する |
+| `inject-subagent-rules` | SubagentStart | 全 subagent に `subagent-rules.md` (4 規律) を注入する |
 | **(inline) type:agent hook × 4** | PreToolUse (matcher: Bash) | 4本の pinned agent hook が対象4 commandを独立 read-only process で評価し、違反時のみ deny する |
 | `inject-auto` | UserPromptSubmit | `permission_mode == "auto"` 時だけ after 系を注入する |
 | `check-uncommitted-on-session-start` | UserPromptSubmit (session 内初回のみ) | auto で未コミット変更を4分類する |

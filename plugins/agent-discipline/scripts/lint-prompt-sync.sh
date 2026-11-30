@@ -578,7 +578,7 @@ ref: refs/heads/
 issue-<数字>
 closing keyword
 境界一致
-HEAD が取得できない場合
+判定不能として通過する (fail-open)
 KEYWORDS_EOF
 
 check3_fail=0
