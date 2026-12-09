@@ -36,8 +36,10 @@ claude plugin install enforce-draft-pr@natsuume-plugins
 - 既に `--draft` / `--draft=true` / 短縮形 `-d` が付いていれば素通し (連結形式でも素通しし、通常の許可フローに委ねる)
 - draft 指定が無く、コマンドが単独形式なら、`create` キーワード直後に `--draft` を挿入してコマンドを書き換え、allow を返す
 - draft 指定が無く、コマンドが単独形式でなければ deny し、単独で実行し直すよう案内する。単独形式は次をすべて満たすコマンド
-  - top-level のコマンドは `gh pr create` の 1 つだけ。先頭に `cd <dir> &&` を 1 つ置いてよい (`<dir>` は 1 語)。改行で始まる行もコマンドとして数え、コメントは数えない
-  - コマンド置換 (`$(...)` / バッククォート) を含まない。ただし、quote 付き delimiter の heredoc を `cat` に渡すだけの置換 (`--body "$(cat <<'EOF' ... EOF)"`) は使える。引数・env prefix の値・パラメータ展開・算術式の内側の置換も対象
+  - top-level のコマンドは `gh pr create` の 1 つだけ。先頭に `cd <dir> &&` を 1 つ置いてよい (`cd` はリテラル、`<dir>` は 1 語でコマンド置換を含まない)。改行で始まる行は、先頭が redirect でもコマンドとして数える。コメントは数えない
+  - コマンド語はリテラルの `gh` (`/usr/bin/gh` のようなパスや、quote・展開を含む形は使えない)。env prefix は `GH_TOKEN` / `GITHUB_TOKEN` / `GH_HOST` / `GH_REPO` / `GH_ENTERPRISE_TOKEN` / `GITHUB_ENTERPRISE_TOKEN` だけで、値は展開を含まない
+  - コマンド置換 (`$(...)` / バッククォート) を含まない。ただし、double quote 内の引数値で quote 付き delimiter の heredoc を `cat` に渡すだけの置換 (`--body "$(cat <<'EOF' ... EOF)"`) は使える
+  - 展開は `$NAME` と `${NAME}` だけ。演算子・変換付きのパラメータ展開 (`${x:-y}` など)、算術展開 (`$((...))` / `$[...]`)、算術コマンド、ANSI-C quoting (`$'...'`) は使えない
   - プロセス置換 (`<(...)` / `>(...)`) とサブシェル (`( ... )`) を含まない
   - リダイレクトは fd の複製 (`2>&1` / `>&2` / `N<&M`)、`/dev/null` への出力 (`>/dev/null` / `2>/dev/null` / `>>/dev/null` / `&>/dev/null` / `&>>/dev/null`)、`gh pr create` に付けた quote 付き delimiter の heredoc (`--body-file - <<'EOF'`) だけ。quote の無い delimiter の heredoc・here-string・ファイルへの入出力は使えない
 - `--draft=false` のように **明示的に非 draft を指定** している場合は enforce 方針違反として **deny (ブロック)** し、理由メッセージを返す (指定位置・出現順・行継続や quote による綴りの分割に依らず判定する)

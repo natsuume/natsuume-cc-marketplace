@@ -56,11 +56,15 @@ regression suite である。テストの期待値は hook の公開契約であ
    (対象 invocation) を含むコマンドは、次をすべて満たすときだけ書き換えて allow を返し、
    1 つでも満たさなければ deny を返す (理由文に単独で実行し直す案内を含める)。
    - top-level のコマンドは対象 invocation の 1 つだけ。ただし先頭に `cd <dir> &&` を 1 つ
-     置いてよい (`<dir>` は 1 語)。コメントはコマンドとして数えない。改行で始まる行も
-     コマンドとして数える
-   - コマンド置換 (`$(...)` / バッククォート) を含まない。例外は、中身が quote 付き
-     delimiter の heredoc を `cat` に渡すだけの置換。引数・env prefix の値・パラメータ展開・
-     算術式の内側に現れる置換も対象
+     置いてよい (`cd` はリテラル、`<dir>` は 1 語でコマンド置換を含まない)。コメントは
+     コマンドとして数えない。改行で始まる行は、先頭が redirect でもコマンドとして数える
+   - コマンド語はリテラルの `gh` (パスや quote・展開を含まない)。env prefix は gh 関連の
+     変数 (`GH_TOKEN` / `GITHUB_TOKEN` / `GH_HOST` / `GH_REPO` / `GH_ENTERPRISE_TOKEN` /
+     `GITHUB_ENTERPRISE_TOKEN`) だけで、値は展開を含まない
+   - コマンド置換 (`$(...)` / バッククォート) を含まない。例外は、double quote 内の引数値に
+     現れ、中身が quote 付き delimiter の heredoc を `cat` に渡すだけの置換
+   - 展開は `$NAME` と `${NAME}` だけ。演算子・変換付きのパラメータ展開、算術展開
+     (`$((...))` / `$[...]`)、算術コマンド、ANSI-C quoting (`$'...'`) を含まない
    - プロセス置換とサブシェルを含まない
    - リダイレクトは fd の複製 (`N>&M` / `>&M` / `N<&M`)、`/dev/null` への出力
      (`>` / `>>` / `&>` / `&>>` / `>&`)、対象 invocation に付けた quote 付き delimiter の
@@ -1085,10 +1089,14 @@ class EnforceDraftPrTest(unittest.TestCase):
     # ------------------------------------------------------------------
 
     def test_a01_dollar_double_paren_arithmetic(self) -> None:
-        # 算術式の `<<` を heredoc と誤認すると quote の無い heredoc として deny になる。
-        command = 'gh pr create --title $((x << 1)) --body "b"'
-        expected = 'gh pr create --draft --title $((x << 1)) --body "b"'
-        self.assert_rewrite(command, expected)
+        # 算術式の `<<` を heredoc と誤認すると 2 行目が本文に隠れて不介入になる。正しい
+        # 実装は 2 行目の invocation を検出し、deny する (算術展開も単独形式に含めない)。
+        command = (
+            'gh pr create --draft --title $((x << 1)) --body "b"'
+            + NL
+            + ':; gh pr create --title "t2" --body "b2"'
+        )
+        self.assert_not_standalone_denied(command)
 
     def test_a02_command_position_double_paren_arithmetic(self) -> None:
         # `<< 2` を heredoc delimiter `2` として誤登録する実装では、2 行目が heredoc
@@ -1103,31 +1111,30 @@ class EnforceDraftPrTest(unittest.TestCase):
 
     def test_a03_nested_parens_inside_arithmetic(self) -> None:
         # 最初の `))` で算術式を終了する深度非追跡実装では、残る `<< 1 ))` の `<< 1` を
-        # heredoc delimiter `1` として誤登録し、quote の無い heredoc として deny する。
-        command = 'gh pr create --title $(( ((a+b)) << 1 )) --body "b"'
-        expected = 'gh pr create --draft --title $(( ((a+b)) << 1 )) --body "b"'
-        self.assert_rewrite(command, expected)
+        # heredoc delimiter `1` として誤登録し、2 行目が本文に隠れて不介入になる。
+        command = (
+            'gh pr create --draft --title $(( ((a+b)) << 1 )) --body "b"'
+            + NL
+            + ':; gh pr create --title "t2" --body "b2"'
+        )
+        self.assert_not_standalone_denied(command)
 
     def test_a04_arithmetic_heredoc_composite_trailing_invocation(
         self,
     ) -> None:
-        # 算術式内の `<< 1` を heredoc delimiter `1` として誤登録する実装では、quote の
-        # 無い heredoc として deny するか、pending キューが崩れて本文を誤読する。
+        # 算術式内の `<< 1` を heredoc delimiter `1` として誤登録する実装では、pending
+        # キューが `[1, EOF]` のまま崩れて実終端 `EOF` で本文が終わらず、最終行の
+        # invocation が隠れて不介入になる。正しい実装は最終行を検出して deny する。
         command = (
-            "gh pr create --title $(( (a+b) << 1 )) --body-file - <<'EOF'"
-            + NL
-            + "body; gh pr create fake"
-            + NL
-            + "EOF"
-        )
-        expected = (
             "gh pr create --draft --title $(( (a+b) << 1 )) --body-file - <<'EOF'"
             + NL
             + "body; gh pr create fake"
             + NL
             + "EOF"
+            + NL
+            + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_rewrite(command, expected)
+        self.assert_not_standalone_denied(command)
 
     # ------------------------------------------------------------------
     # グループ L: 行継続の原文保持と論理 token 値
@@ -1408,11 +1415,11 @@ class EnforceDraftPrTest(unittest.TestCase):
                 )
                 self.assert_rewrite(command, expected)
 
-    def test_t06_parameter_and_arithmetic_expansion_allowed(self) -> None:
+    def test_t06_simple_variable_references_allowed(self) -> None:
         commands = (
-            'gh pr create --title "$TITLE" --body "${BODY:-none}"',
+            'gh pr create --title "$TITLE" --body "${BODY}"',
             "gh pr create --title $TITLE --body ${BODY}",
-            'gh pr create --title "v$((1 + 2))" --body "b"',
+            'gh pr create --title "price $5 and $" --body "b"',
         )
         for command in commands:
             with self.subTest(command=command):
@@ -1505,8 +1512,78 @@ class EnforceDraftPrTest(unittest.TestCase):
             'cd "$(mktemp -d)" && gh pr create --title "t" --body "b"',
             'pushd repo && gh pr create --title "t" --body "b"',
             'cd repo >/dev/null && gh pr create --title "t" --body "b"',
+            "cd \"$(cat <<'EOF'" + NL + "/tmp" + NL + "EOF" + NL + ')" && gh pr create --title t --body b',
+            '"cd" repo && gh pr create --title "t" --body "b"',
         )
         for command in commands:
+            with self.subTest(command=command):
+                self.assert_not_standalone_denied(command)
+
+    def test_t15_line_starting_with_redirection_is_a_command(self) -> None:
+        # 改行で始まる行は、先頭が redirect / IO number でもコマンドとして数える。
+        for line in (">/dev/null echo hi", "2>/dev/null echo hi", "2>&1 echo hi"):
+            with self.subTest(line=line):
+                command = 'gh pr create --title "t" --body "b"' + NL + line
+                self.assert_not_standalone_denied(command)
+
+    def test_t16_parameter_operators_and_arithmetic_denied(self) -> None:
+        commands = (
+            'gh pr create --title "${T:-x}" --body b',
+            'gh pr create --title "${T@P}" --body b',
+            "gh pr create --title \"${T:-'$(id)'}\" --body b",
+            'gh pr create --title "${T:=a[1]}" --body "$((T))"',
+            "gh pr create --title $((1 + 2)) --body b",
+            'gh pr create --title "v$((x))" --body b',
+            "gh pr create --title $[1 + 2] --body b",
+            'gh pr create --title "$((echo hi) )" --body b',
+        )
+        for command in commands:
+            with self.subTest(command=command):
+                self.assert_not_standalone_denied(command)
+
+    def test_t17_ansi_c_quoting_denied(self) -> None:
+        # scanner は ANSI-C quoting の backslash escape を解釈しないため、閉じ quote を
+        # 誤って後続の区切り演算子を見失いうる。`$'...'` を含むコマンドは deny する。
+        commands = (
+            "gh pr create --title $'a" + BS + "'b' --body b; rm -rf x",
+            "gh pr create --title $'x' --body b",
+        )
+        for command in commands:
+            with self.subTest(command=command):
+                self.assert_not_standalone_denied(command)
+
+    def test_t18_command_word_must_be_literal_gh(self) -> None:
+        commands = (
+            "/usr/bin/gh pr create --title t --body b",
+            "./gh pr create --title t --body b",
+            "$X/gh pr create --title t --body b",
+            '"gh" pr create --title t --body b',
+            # cat-heredoc の置換は double quote 内の引数値に限る。
+            "gh pr create --title t --body $(cat <<'EOF'" + NL + "b" + NL + "EOF" + NL + ")",
+        )
+        for command in commands:
+            with self.subTest(command=command):
+                self.assert_not_standalone_denied(command)
+
+    def test_t19_env_prefix_allowlist(self) -> None:
+        allowed = (
+            "GH_TOKEN=abc gh pr create --title t --body b",
+            "GH_HOST=example.com GH_REPO='o/r' gh pr create --title t --body b",
+            'GITHUB_TOKEN="abc" GH_ENTERPRISE_TOKEN=x GITHUB_ENTERPRISE_TOKEN=y '
+            "gh pr create --title t --body b",
+        )
+        for command in allowed:
+            with self.subTest(command=command):
+                expected = command.replace("gh pr create", "gh pr create --draft", 1)
+                self.assert_rewrite(command, expected)
+        denied = (
+            "GIT_CONFIG_PARAMETERS=x gh pr create --title t --body b",
+            "LD_PRELOAD=/tmp/x.so gh pr create --title t --body b",
+            "FOO=bar gh pr create --title t --body b",
+            "GH_TOKEN=$TOKEN gh pr create --title t --body b",
+            "GH_TOKEN=\"$(cat <<'EOF'" + NL + "t" + NL + "EOF" + NL + ')" gh pr create --title t --body b',
+        )
+        for command in denied:
             with self.subTest(command=command):
                 self.assert_not_standalone_denied(command)
 
