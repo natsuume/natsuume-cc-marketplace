@@ -36,10 +36,10 @@ claude plugin install enforce-draft-pr@natsuume-plugins
 - 既に `--draft` / `--draft=true` / 短縮形 `-d` が付いていれば素通し (連結形式でも素通しし、通常の許可フローに委ねる)
 - draft 指定が無く、コマンドが単独形式なら、`create` キーワード直後に `--draft` を挿入してコマンドを書き換え、allow を返す
 - draft 指定が無く、コマンドが単独形式でなければ deny し、単独で実行し直すよう案内する。単独形式は次をすべて満たすコマンド
-  - top-level のコマンドは `gh pr create` の 1 つだけ。先頭に `cd <dir> &&` を 1 つ置いてよい (`cd` はリテラル、`<dir>` は 1 語でコマンド置換を含まない)。改行で始まる行は、先頭が redirect でもコマンドとして数える。コメントは数えない
+  - top-level のコマンドは `gh pr create` の 1 つだけ。先頭に `cd <dir> &&` を 1 つ置いてよい (`cd` はリテラル、`<dir>` は 1 語でコマンド置換を含まず、redirect と heredoc を付けない)。改行で始まる行は、先頭が redirect でもコマンドとして数える。コメントは数えない。区切り演算子は `cd <dir> &&` の `&&` だけで、末尾の `;` / `&` も使えない
   - コマンド語はリテラルの `gh` (`/usr/bin/gh` のようなパスや、quote・展開を含む形は使えない)。env prefix は `GH_TOKEN` / `GITHUB_TOKEN` / `GH_HOST` / `GH_REPO` / `GH_ENTERPRISE_TOKEN` / `GITHUB_ENTERPRISE_TOKEN` だけで、値は展開を含まない
-  - コマンド置換 (`$(...)` / バッククォート) を含まない。ただし、double quote 内の引数値で quote 付き delimiter の heredoc を `cat` に渡すだけの置換 (`--body "$(cat <<'EOF' ... EOF)"`) は使える
-  - 展開は `$NAME` と `${NAME}` だけ。演算子・変換付きのパラメータ展開 (`${x:-y}` など)、算術展開 (`$((...))` / `$[...]`)、算術コマンド、ANSI-C quoting (`$'...'`) は使えない
+  - コマンド置換 (`$(...)` / バッククォート) を含まない。PR 本文は `--body-file <パス>`、`--body` の文字列、`--body-file - <<'EOF'` のいずれかで渡す (`--body-file -` の本文は agent-discipline の本文の検査が読めないため、`--body-file <パス>` を勧める)
+  - 展開は `$NAME` と `${NAME}` だけ。演算子・変換付きのパラメータ展開 (`${x:-y}` など)、算術展開 (`$((...))` / `$[...]`)、算術コマンド、ANSI-C quoting (`$'...'`) は使えない。`$` の直後に backslash (行継続を含む) を置いた形も使えない
   - プロセス置換 (`<(...)` / `>(...)`) とサブシェル (`( ... )`) を含まない
   - リダイレクトは fd の複製 (`2>&1` / `>&2` / `N<&M`)、`/dev/null` への出力 (`>/dev/null` / `2>/dev/null` / `>>/dev/null` / `&>/dev/null` / `&>>/dev/null`)、`gh pr create` に付けた quote 付き delimiter の heredoc (`--body-file - <<'EOF'`) だけ。quote の無い delimiter の heredoc・here-string・ファイルへの入出力は使えない
 - `--draft=false` のように **明示的に非 draft を指定** している場合は enforce 方針違反として **deny (ブロック)** し、理由メッセージを返す (指定位置・出現順・行継続や quote による綴りの分割に依らず判定する)
@@ -64,6 +64,7 @@ claude plugin install enforce-draft-pr@natsuume-plugins
 - top-level コメント (`# ...`) は保持したまま、同一行 (末尾コメント) や先行コメント行の後の本物の `gh pr create` には `--draft` を付与します。引用符内の `#` (`--body "fix #123"`) はコメント扱いしません。
 - 行継続 (`\<改行>`) は **トークン間** (`gh pr \<改行>create`) では正しく処理しますが、**キーワードの途中** (`cre\<改行>ate` 等) に挟む難読化は粗フィルタを抜けて検出しません (sibling の git-guardrails と同じ coarse-filter 方針。意図的難読化による bypass は cooperative 利用前提で対象外)。
 - `gh pr create` の代わりに `gh api` で直接 PR を作成するケースでは介入できません。
+- 単独形式の判定は bash の構文を前提にしています。コマンドを実行する shell が zsh の場合の挙動は確認していません。
 - 算術式 `$((x << 1))` / `((x << 1))` 内のビットシフト `<<` は heredoc と誤認しません (深度追跡で式全体をスキップ)。
 - 一度作成された draft PR を ready 化するのはユーザーまたは Claude が `gh pr ready <PR>` を明示実行する必要があります (本プラグインは作成時のみ介入)。
 

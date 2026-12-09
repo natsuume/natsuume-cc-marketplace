@@ -56,15 +56,16 @@ regression suite である。テストの期待値は hook の公開契約であ
    (対象 invocation) を含むコマンドは、次をすべて満たすときだけ書き換えて allow を返し、
    1 つでも満たさなければ deny を返す (理由文に単独で実行し直す案内を含める)。
    - top-level のコマンドは対象 invocation の 1 つだけ。ただし先頭に `cd <dir> &&` を 1 つ
-     置いてよい (`cd` はリテラル、`<dir>` は 1 語でコマンド置換を含まない)。コメントは
-     コマンドとして数えない。改行で始まる行は、先頭が redirect でもコマンドとして数える
+     置いてよい (`cd` はリテラル、`<dir>` は 1 語で、redirect と heredoc を付けない)。コメントは
+     コマンドとして数えない。改行で始まる行は、先頭が redirect でもコマンドとして数える。
+     区切り演算子は `cd <dir> &&` の `&&` 以外を含まない (末尾の `;` / `&` も含めない)
    - コマンド語はリテラルの `gh` (パスや quote・展開を含まない)。env prefix は gh 関連の
      変数 (`GH_TOKEN` / `GITHUB_TOKEN` / `GH_HOST` / `GH_REPO` / `GH_ENTERPRISE_TOKEN` /
      `GITHUB_ENTERPRISE_TOKEN`) だけで、値は展開を含まない
-   - コマンド置換 (`$(...)` / バッククォート) を含まない。例外は、double quote 内の引数値に
-     現れ、中身が quote 付き delimiter の heredoc を `cat` に渡すだけの置換
+   - コマンド置換 (`$(...)` / バッククォート) を含まない
    - 展開は `$NAME` と `${NAME}` だけ。演算子・変換付きのパラメータ展開、算術展開
-     (`$((...))` / `$[...]`)、算術コマンド、ANSI-C quoting (`$'...'`) を含まない
+     (`$((...))` / `$[...]`)、算術コマンド、ANSI-C quoting (`$'...'`) を含まない。`$` の
+     直後に backslash (行継続を含む) を置いた形も含めない
    - プロセス置換とサブシェルを含まない
    - リダイレクトは fd の複製 (`N>&M` / `>&M` / `N<&M`)、`/dev/null` への出力
      (`>` / `>>` / `&>` / `&>>` / `>&`)、対象 invocation に付けた quote 付き delimiter の
@@ -1339,31 +1340,16 @@ class EnforceDraftPrTest(unittest.TestCase):
     # グループ T: 単独形式 (#567)
     # ------------------------------------------------------------------
 
-    def test_t01_cat_quoted_heredoc_substitution_allowed(self) -> None:
-        # 中身が quote 付き delimiter の heredoc を cat に渡すだけの置換は、展開も
-        # 実行も起きないため単独形式に含める。本文の $(...) / バッククォートは literal。
-        declarations = ("<<'EOF'", '<<"EOF"', "<<" + BS + "EOF", "<< 'EOF'")
+    def test_t01_cat_heredoc_substitution_denied(self) -> None:
+        # quote 付き delimiter の heredoc を cat に渡すだけの置換も、コマンド置換の中の
+        # heredoc の終端が shell によって異なる (bash は `EOF)` の行でも置換を閉じる) ため、
+        # 単独形式に含めない。
+        declarations = ("<<'EOF'", '<<"EOF"', "<<" + BS + "EOF", "<< 'EOF'", "<<-'EOF'")
         for declaration in declarations:
             with self.subTest(declaration=declaration):
-                body = (
-                    "$(cat "
-                    + declaration
-                    + NL
-                    + "line; with $(rm -rf x) and `id`"
-                    + NL
-                    + "EOF"
-                    + NL
-                    + ")"
-                )
+                body = "$(cat " + declaration + NL + "line" + NL + "EOF" + NL + ")"
                 command = 'gh pr create --title "t" --body "' + body + '"'
-                expected = 'gh pr create --draft --title "t" --body "' + body + '"'
-                self.assert_rewrite(command, expected)
-
-    def test_t02_cat_dash_quoted_heredoc_substitution_allowed(self) -> None:
-        body = "$(cat <<-'EOF'" + NL + TAB + "line" + NL + TAB + "EOF" + NL + ")"
-        command = 'gh pr create --body "' + body + '"'
-        expected = 'gh pr create --draft --body "' + body + '"'
-        self.assert_rewrite(command, expected)
+                self.assert_not_standalone_denied(command)
 
     def test_t03_quoted_stdin_heredoc_allowed(self) -> None:
         declarations = ("<<'EOF'", '<<"EOF"', "<<" + BS + "EOF", "<<-'EOF'")
@@ -1512,6 +1498,7 @@ class EnforceDraftPrTest(unittest.TestCase):
             'cd "$(mktemp -d)" && gh pr create --title "t" --body "b"',
             'pushd repo && gh pr create --title "t" --body "b"',
             'cd repo >/dev/null && gh pr create --title "t" --body "b"',
+            "cd repo <<'EOF' && gh pr create --title t --body b" + NL + "x" + NL + "EOF",
             "cd \"$(cat <<'EOF'" + NL + "/tmp" + NL + "EOF" + NL + ')" && gh pr create --title t --body b',
             '"cd" repo && gh pr create --title "t" --body "b"',
         )
@@ -1536,6 +1523,11 @@ class EnforceDraftPrTest(unittest.TestCase):
             'gh pr create --title "v$((x))" --body b',
             "gh pr create --title $[1 + 2] --body b",
             'gh pr create --title "$((echo hi) )" --body b',
+            # `$` と開き記号の間の行継続は bash が先に取り除く。
+            'gh pr create --title "$' + BS + NL + '(id)" --body b',
+            "gh pr create --title $" + BS + NL + "(id) --body b",
+            'gh pr create --title "$' + BS + NL + '{T:-x}" --body b',
+            "gh pr create --title $" + BS + NL + "'a" + BS + "'b' --body b; rm -rf x",
         )
         for command in commands:
             with self.subTest(command=command):
@@ -1558,7 +1550,7 @@ class EnforceDraftPrTest(unittest.TestCase):
             "./gh pr create --title t --body b",
             "$X/gh pr create --title t --body b",
             '"gh" pr create --title t --body b',
-            # cat-heredoc の置換は double quote 内の引数値に限る。
+            # コマンド置換は、cat に heredoc を渡すだけの形でも単独形式に含めない。
             "gh pr create --title t --body $(cat <<'EOF'" + NL + "b" + NL + "EOF" + NL + ")",
         )
         for command in commands:
@@ -1584,6 +1576,16 @@ class EnforceDraftPrTest(unittest.TestCase):
             "GH_TOKEN=\"$(cat <<'EOF'" + NL + "t" + NL + "EOF" + NL + ')" gh pr create --title t --body b',
         )
         for command in denied:
+            with self.subTest(command=command):
+                self.assert_not_standalone_denied(command)
+
+    def test_t19b_trailing_separator_denied(self) -> None:
+        # 区切り演算子は `cd <dir> &&` の `&&` 以外を単独形式に含めない (末尾の `;` / `&` も)。
+        commands = (
+            'gh pr create --title "t" --body "b";',
+            'gh pr create --title "t" --body "b"; # done',
+        )
+        for command in commands:
             with self.subTest(command=command):
                 self.assert_not_standalone_denied(command)
 
