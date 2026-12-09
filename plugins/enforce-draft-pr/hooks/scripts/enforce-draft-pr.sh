@@ -126,10 +126,17 @@
 # 満たさなければ deny する (理由文 NOT_STANDALONE_REASON で単独での実行を案内する)。
 #
 # - top-level のコマンドは対象 invocation の 1 つだけ。先頭に `cd <dir> &&` を 1 つ置いてよい
-#   (`<dir>` は 1 語)。改行で始まる行もコマンドとして数え、コメントは数えない
-# - コマンド置換 (`$(...)` / バッククォート) を含まない。例外は中身が quote 付き delimiter の
-#   heredoc を `cat` に渡すだけの置換 (`"$(cat <<'EOF' ... EOF)"`)。引数・env prefix の値・
-#   パラメータ展開・算術式の内側に現れる置換も対象にする
+#   (`cd` はリテラル、`<dir>` は 1 語でコマンド置換を含まない)。改行で始まる行は、先頭が
+#   redirect でもコマンドとして数える。コメントは数えない
+# - コマンド語はリテラルの `gh`。env prefix は gh 関連の変数 (`GH_TOKEN` / `GITHUB_TOKEN` /
+#   `GH_HOST` / `GH_REPO` / `GH_ENTERPRISE_TOKEN` / `GITHUB_ENTERPRISE_TOKEN`) だけで、値は
+#   展開を含まない
+# - コマンド置換 (`$(...)` / バッククォート) を含まない。例外は、double quote 内の引数値に
+#   現れ、中身が quote 付き delimiter の heredoc を `cat` に渡すだけの置換
+#   (`"$(cat <<'EOF' ... EOF)"`)
+# - 展開は `$NAME` と `${NAME}` だけ。演算子・変換付きのパラメータ展開、算術展開
+#   (`$((...))` / `$[...]`)、算術コマンド、ANSI-C quoting (`$'...'`) を含まない (値の
+#   再評価や、scanner が bash と同じに解釈できない quote でコマンドを実行しうるため)
 # - プロセス置換 (`<(...)` / `>(...)`) とサブシェル (`( ... )`) を含まない
 # - リダイレクトは fd の複製 (`N>&M` / `>&M` / `N<&M`、M は数字)、`/dev/null` への出力
 #   (`>` / `>>` / `&>` / `&>>` / `>&`)、対象 invocation に付けた quote 付き delimiter の
@@ -270,15 +277,22 @@ _consume_backtick_substitution() {
 # 尊重しつつ対応する `}` まで 1 token 内で消費する。
 _consume_parameter_expansion() {
   local pe_depth=1 pe_sq=0 pe_dq=0 pe_c pe_nc
+  # 単独形式に含めるのは演算子も変換も持たない `${NAME}` だけ (`${x@P}` は値をプロンプト
+  # 文字列として評価し、`${x:=...}` は代入した値を後の算術展開に評価させうるため)。
+  local pe_start=$i
   i=$((i+2))
   while [ "$i" -lt "$n" ] && [ "$pe_depth" -gt 0 ]; do
     pe_c="${cmd:$i:1}"
     if [ "$pe_sq" -eq 1 ]; then
+      # 外側が double quote のとき bash は内側の single quote を quote として扱わず、
+      # 中の置換を実行する。quote 区間の `$` と backtick は単独形式に含めない。
+      case "$pe_c" in '$'|'`') UNSAFE=1 ;; esac
       [ "$pe_c" = "'" ] && pe_sq=0
       i=$((i+1))
       continue
     fi
     if [ "$pe_dq" -eq 1 ]; then
+      case "$pe_c" in '$'|'`') UNSAFE=1 ;; esac
       if [ "$pe_c" = "\\" ]; then
         pe_nc="${cmd:$((i+1)):1}"
         case "$pe_nc" in
@@ -308,6 +322,7 @@ _consume_parameter_expansion() {
             _consume_process_substitution
           fi
         else
+          if [ "${cmd:$((i+1)):1}" = "'" ]; then UNSAFE=1; fi
           i=$((i+1))
         fi
         ;;
@@ -315,6 +330,9 @@ _consume_parameter_expansion() {
       *) i=$((i+1)) ;;
     esac
   done
+  if ! [[ "${cmd:$pe_start:$((i - pe_start))}" =~ ^\$\{[A-Za-z_][A-Za-z0-9_]*\}$ ]]; then
+    UNSAFE=1
+  fi
 }
 
 # `$((...))` / `((...))` を対応する `))` まで消費する。呼び出し元は
@@ -322,15 +340,21 @@ _consume_parameter_expansion() {
 # heredoc として解釈しない。
 _consume_arithmetic_scope() {
   local ar_prefix=$1 ar_depth=2 ar_sq=0 ar_dq=0 ar_c ar_nc
+  # 算術式は変数の値を式として再帰的に評価し、中身が算術式として閉じなければ bash は
+  # `$((` をコマンド置換として解釈し直す。どちらもコマンドを実行しうるため、算術展開と
+  # 算術コマンドは単独形式に含めない。
+  UNSAFE=1
   i=$((i+ar_prefix))
   while [ "$i" -lt "$n" ] && [ "$ar_depth" -gt 0 ]; do
     ar_c="${cmd:$i:1}"
     if [ "$ar_sq" -eq 1 ]; then
+      case "$ar_c" in '$'|'`') UNSAFE=1 ;; esac
       [ "$ar_c" = "'" ] && ar_sq=0
       i=$((i+1))
       continue
     fi
     if [ "$ar_dq" -eq 1 ]; then
+      case "$ar_c" in '$'|'`') UNSAFE=1 ;; esac
       if [ "$ar_c" = "\\" ]; then
         ar_nc="${cmd:$((i+1)):1}"
         case "$ar_nc" in
@@ -359,6 +383,7 @@ _consume_arithmetic_scope() {
             _consume_process_substitution
           fi
         else
+          if [ "${cmd:$((i+1)):1}" = "'" ]; then UNSAFE=1; fi
           i=$((i+1))
         fi
         ;;
@@ -393,7 +418,10 @@ _consume_process_substitution() {
   local -a PS_HD_DELIMS=() PS_HD_STRIPS=() PS_HD_QUOTED=()
   # 単独形式の判定: サブシェル (`(`、prefix 1) とプロセス置換 (`<(` / `>(`) は常に含めない。
   # コマンド置換 (`$(`) は、消費し終えた後で quote 付き heredoc を cat に渡すだけの形かを見る。
-  local ps_start=$i ps_kind=dollar
+  # SUBST_CONTEXT は呼び出し元が double quote 内から呼ぶときだけ dq にする。入れ子の呼び出し
+  # には引き継がない。
+  local ps_start=$i ps_kind=dollar ps_ctx=$SUBST_CONTEXT
+  SUBST_CONTEXT=""
   if [ "$ps_prefix" -eq 1 ]; then
     ps_kind=subshell
   elif [ "${cmd:$i:1}" != '$' ]; then
@@ -502,7 +530,8 @@ _consume_process_substitution() {
       *) ps_word_start=0; i=$((i+1)) ;;
     esac
   done
-  if [ "$ps_kind" = dollar ] && ! _is_cat_heredoc_substitution "$ps_start" "$i"; then
+  if [ "$ps_kind" = dollar ] \
+    && { [ "$ps_ctx" != dq ] || ! _is_cat_heredoc_substitution "$ps_start" "$i"; }; then
     UNSAFE=1
   fi
 }
@@ -698,6 +727,12 @@ _judge_standalone() {
   local js_t js_n=${#TVAL[@]} js_v js_op
   local -a js_starts=()
   for ((js_t = 0; js_t < js_n; js_t++)); do
+    # 改行で始まる行もコマンドとして数える (行頭が redirect / IO number でも数える)。
+    # コメントはトークンにならない。
+    if [ "${TNL[$js_t]}" -eq 1 ] \
+      || { [ "${TSTART[$js_t]}" -eq 1 ] && [ "${TREDIR[$js_t]}" -eq 0 ]; }; then
+      js_starts+=("$js_t")
+    fi
     if [ "${TRTGT[$js_t]}" -eq 1 ]; then
       # リダイレクトは fd の複製と /dev/null への出力だけ。
       js_v="$(unquote_token "${TVAL[$js_t]}")"
@@ -716,26 +751,42 @@ _judge_standalone() {
           return 0
           ;;
       esac
-      continue
-    fi
-    [ "${TREDIR[$js_t]}" -eq 1 ] && continue
-    # 改行で始まる行もコマンドとして数える (コメントはトークンにならない)。
-    if [ "${TSTART[$js_t]}" -eq 1 ] || [ "${TNL[$js_t]}" -eq 1 ]; then
-      js_starts+=("$js_t")
     fi
   done
 
+  local js_cmd
   if [ "${#js_starts[@]}" -eq 1 ] && [ "${#SEPS[@]}" -eq 0 ]; then
-    RW_STANDALONE=1
+    js_cmd=${js_starts[0]}
+  elif [ "${#js_starts[@]}" -eq 2 ] && [ "${#SEPS[@]}" -eq 1 ] && [ "${SEPS[0]}" = "&&" ] \
+    && [ "${js_starts[0]}" -eq 0 ] && [ "${js_starts[1]}" -eq 2 ] \
+    && [ "${TREDIR[1]}" -eq 0 ] && [ "${TVAL[0]}" = "cd" ]; then
+    # 先頭に `cd <dir> &&` を 1 つだけ置いた形。cd はリテラルで、<dir> は redirect でも
+    # コマンド置換でもない 1 語。
+    case "${TVAL[1]}" in *'$('*) return 0 ;; esac
+    js_cmd=${js_starts[1]}
+  else
     return 0
   fi
-  # 先頭に `cd <dir> &&` を 1 つだけ置いた形。cd のコマンドは redirect を含まない 2 語。
-  if [ "${#js_starts[@]}" -eq 2 ] && [ "${#SEPS[@]}" -eq 1 ] && [ "${SEPS[0]}" = "&&" ] \
-    && [ "${js_starts[0]}" -eq 0 ] && [ "${js_starts[1]}" -eq 2 ] \
-    && [ "${TREDIR[1]}" -eq 0 ] \
-    && [ "$(unquote_token "${TVAL[0]}")" = "cd" ]; then
-    RW_STANDALONE=1
-  fi
+
+  # env prefix は gh 関連の変数だけで、値は展開を含まない。コマンド語はリテラルの gh。
+  while [ "$js_cmd" -lt "$js_n" ]; do
+    if [ "${TREDIR[$js_cmd]}" -eq 1 ]; then
+      js_cmd=$((js_cmd + 1))
+      continue
+    fi
+    if [[ "${TVAL[$js_cmd]}" =~ ^([A-Za-z_][A-Za-z0-9_]*)= ]]; then
+      case "${BASH_REMATCH[1]}" in
+        GH_TOKEN|GITHUB_TOKEN|GH_HOST|GH_REPO|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN) ;;
+        *) return 0 ;;
+      esac
+      case "${TVAL[$js_cmd]}" in *'$'*|*'`'*) return 0 ;; esac
+      js_cmd=$((js_cmd + 1))
+      continue
+    fi
+    break
+  done
+  [ "$js_cmd" -lt "$js_n" ] && [ "${TVAL[$js_cmd]}" = "gh" ] || return 0
+  RW_STANDALONE=1
   return 0
 }
 
@@ -760,7 +811,7 @@ analyze_and_rewrite() {
   # サブシェル・quote の無い heredoc など単独形式に含めない構文を見たら 1 にする。SEPS は
   # top-level の区切り演算子、TRTGT / TROP は redirect target とその演算子、redir_op は
   # 次の redirect target の演算子。
-  local UNSAFE=0 redir_op="" trt=0 trop=""
+  local UNSAFE=0 redir_op="" trt=0 trop="" SUBST_CONTEXT=""
   local -a SEPS=() TRTGT=() TROP=()
   local HDP_OK=0 HDP_END=0 HDP_WORD="" HDP_STRIP=0 HDP_QUOTED=0
   local SCAN_END=0 SCAN_FOUND=0
@@ -814,11 +865,14 @@ analyze_and_rewrite() {
             if [ "${cmd:$i:3}" = '$((' ]; then
               _consume_arithmetic_scope 3
             else
+              SUBST_CONTEXT=dq
               _consume_process_substitution
             fi
           elif [ "${cmd:$((i+1)):1}" = "{" ]; then
             _consume_parameter_expansion
           else
+            # `$[` は旧形式の算術展開。
+            if [ "${cmd:$((i+1)):1}" = "[" ]; then UNSAFE=1; fi
             i=$((i+1))
           fi
           ;;
@@ -888,6 +942,9 @@ analyze_and_rewrite() {
         elif [ "${cmd:$((i+1)):1}" = "(" ]; then
           _consume_process_substitution
         else
+          # ANSI-C quoting (`$'...'`) は backslash escape を解釈しないと閉じ quote を
+          # 誤るため、`$[` は旧形式の算術展開のため、単独形式に含めない。
+          case "${cmd:$((i+1)):1}" in "'"|'[') UNSAFE=1 ;; esac
           i=$((i+1))
         fi
         ;;
