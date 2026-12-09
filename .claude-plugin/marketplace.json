@@ -24,7 +24,7 @@
       "name": "enforce-draft-pr",
       "source": "./plugins/enforce-draft-pr",
       "description": "gh pr create に --draft を自動付与する",
-      "version": "0.5.8",
+      "version": "1.0.0",
       "keywords": ["git", "pr", "draft", "github", "github-flow"]
     },
     {

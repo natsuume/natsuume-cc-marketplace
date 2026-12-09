@@ -117,6 +117,32 @@
 # 指定した PR 作成は、 本プラグインの enforce 方針 (README:「PR は必ず draft で起こす」) に
 # 反するため **deny (ブロック)** する。 non-draft を作りたい場合はプラグインを無効化する運用。
 #
+# ## 単独形式 (#567)
+#
+# 書き換えには `permissionDecision: "allow"` を返す。allow は permission prompt を飛ばし、
+# `updatedInput` はコマンド全体を置き換えるため、allow を返すコマンドに他の処理が含まれると、
+# その処理も許可の確認なしに実行される。そこで ` --draft` の挿入が要る invocation (対象
+# invocation) を含むコマンドは、次をすべて満たす「単独形式」のときだけ allow を返し、1 つでも
+# 満たさなければ deny する (理由文 NOT_STANDALONE_REASON で単独での実行を案内する)。
+#
+# - top-level のコマンドは対象 invocation の 1 つだけ。先頭に `cd <dir> &&` を 1 つ置いてよい
+#   (`<dir>` は 1 語)。改行で始まる行もコマンドとして数え、コメントは数えない
+# - コマンド置換 (`$(...)` / バッククォート) を含まない。例外は中身が quote 付き delimiter の
+#   heredoc を `cat` に渡すだけの置換 (`"$(cat <<'EOF' ... EOF)"`)。引数・env prefix の値・
+#   パラメータ展開・算術式の内側に現れる置換も対象にする
+# - プロセス置換 (`<(...)` / `>(...)`) とサブシェル (`( ... )`) を含まない
+# - リダイレクトは fd の複製 (`N>&M` / `>&M` / `N<&M`、M は数字)、`/dev/null` への出力
+#   (`>` / `>>` / `&>` / `&>>` / `>&`)、対象 invocation に付けた quote 付き delimiter の
+#   heredoc だけ。quote の無い delimiter の heredoc・here-string・ファイルへの入出力は含めない
+#
+# 挿入が不要なコマンド (draft 指定済み) は allow を返さないので、連結形式でも従来どおり
+# 不介入にする。明示的な非 draft (`--draft=false` 等) と opaque fallback の deny は、単独形式の
+# 判定より優先する。
+#
+# 走査中の記録: 置換・サブシェル・リダイレクト・heredoc・区切り演算子を走査の途中で
+# 記録し (どれも上記の判定に必要な情報)、走査の後に単独形式かを判定して RW_STANDALONE に
+# 書く (1 = 単独形式、0 = それ以外)。
+#
 # ## limitations (cooperative 利用前提・README にも明記)
 #
 # - シェルラッパー (`bash -c "..."`) / `$(...)` 置換 / バッククォート / subshell `(...)` /
