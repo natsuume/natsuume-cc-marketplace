@@ -126,17 +126,20 @@
 # 満たさなければ deny する (理由文 NOT_STANDALONE_REASON で単独での実行を案内する)。
 #
 # - top-level のコマンドは対象 invocation の 1 つだけ。先頭に `cd <dir> &&` を 1 つ置いてよい
-#   (`cd` はリテラル、`<dir>` は 1 語でコマンド置換を含まない)。改行で始まる行は、先頭が
-#   redirect でもコマンドとして数える。コメントは数えない
+#   (`cd` はリテラル、`<dir>` は 1 語でコマンド置換を含まず、redirect と heredoc を付けない)。
+#   改行で始まる行は、先頭が redirect でもコマンドとして数える。コメントは数えない。区切り
+#   演算子は `cd <dir> &&` の `&&` だけ (末尾の `;` / `&` も含めない)
 # - コマンド語はリテラルの `gh`。env prefix は gh 関連の変数 (`GH_TOKEN` / `GITHUB_TOKEN` /
 #   `GH_HOST` / `GH_REPO` / `GH_ENTERPRISE_TOKEN` / `GITHUB_ENTERPRISE_TOKEN`) だけで、値は
 #   展開を含まない
-# - コマンド置換 (`$(...)` / バッククォート) を含まない。例外は、double quote 内の引数値に
-#   現れ、中身が quote 付き delimiter の heredoc を `cat` に渡すだけの置換
-#   (`"$(cat <<'EOF' ... EOF)"`)
+# - コマンド置換 (`$(...)` / バッククォート) を含まない (コマンド置換の中の heredoc の終端は
+#   shell によって異なり、bash は `EOF)` のような行でも置換を閉じるため、cat に heredoc を
+#   渡すだけの形も含めない)
 # - 展開は `$NAME` と `${NAME}` だけ。演算子・変換付きのパラメータ展開、算術展開
 #   (`$((...))` / `$[...]`)、算術コマンド、ANSI-C quoting (`$'...'`) を含まない (値の
-#   再評価や、scanner が bash と同じに解釈できない quote でコマンドを実行しうるため)
+#   再評価や、scanner が bash と同じに解釈できない quote でコマンドを実行しうるため)。
+#   `$` の直後に backslash を置いた形も含めない (bash は行継続を取り除いてから `$(` などを
+#   判別するが、scanner は `$` の次の 1 文字で判別するため)
 # - プロセス置換 (`<(...)` / `>(...)`) とサブシェル (`( ... )`) を含まない
 # - リダイレクトは fd の複製 (`N>&M` / `>&M` / `N<&M`、M は数字)、`/dev/null` への出力
 #   (`>` / `>>` / `&>` / `&>>` / `>&`)、対象 invocation に付けた quote 付き delimiter の
@@ -201,7 +204,7 @@ RW_DENY=0
 RW_STANDALONE=0
 
 # 挿入が要るコマンドが単独形式でないときの deny の理由文。
-NOT_STANDALONE_REASON="enforce-draft-pr: このコマンドは、--draft を付けて自動で許可できる単独の gh pr create ではないため、許可していません (書き換えたコマンドを自動で許可すると、連結したコマンドやコマンド置換も確認なしに実行されるため)。gh pr create を他のコマンドと連結せず、単独で実行してください (先頭の \`cd <dir> &&\` は使えます)。本文は \`--body \"\$(cat <<'EOF' ... EOF)\"\` (quote 付き delimiter の heredoc)、\`--body-file <パス>\`、\`--body-file - <<'EOF'\` のいずれかで渡せます。リダイレクトは \`2>&1\` のような fd の複製と \`/dev/null\` への出力だけ使えます。draft の強制が不要ならこのプラグインを無効化してください。"
+NOT_STANDALONE_REASON="enforce-draft-pr: このコマンドは、--draft を付けて自動で許可できる単独の gh pr create ではないため、許可していません (書き換えたコマンドを自動で許可すると、連結したコマンドやコマンド置換も確認なしに実行されるため)。gh pr create を他のコマンドと連結せず、単独で実行してください (先頭の \`cd <dir> &&\` は使えます)。本文は \`--body-file <パス>\` (推奨)、\`--body\` の文字列、\`--body-file - <<'EOF'\` のいずれかで渡せます (コマンド置換は使えません)。リダイレクトは \`2>&1\` のような fd の複製と \`/dev/null\` への出力だけ使えます。draft の強制が不要ならこのプラグインを無効化してください。"
 
 # _flush_token: analyze_and_rewrite のトークン走査ループから呼ばれる内部ヘルパー。
 # bash の関数呼び出しは動的スコープなので、 呼び出し元 (analyze_and_rewrite) が
@@ -416,18 +419,8 @@ _consume_process_substitution() {
   local ps_prefix=${1:-2}
   local depth=1 ps_sq=0 ps_dq=0 ps_word_start=1 ps_c ps_nc
   local -a PS_HD_DELIMS=() PS_HD_STRIPS=() PS_HD_QUOTED=()
-  # 単独形式の判定: サブシェル (`(`、prefix 1) とプロセス置換 (`<(` / `>(`) は常に含めない。
-  # コマンド置換 (`$(`) は、消費し終えた後で quote 付き heredoc を cat に渡すだけの形かを見る。
-  # SUBST_CONTEXT は呼び出し元が double quote 内から呼ぶときだけ dq にする。入れ子の呼び出し
-  # には引き継がない。
-  local ps_start=$i ps_kind=dollar ps_ctx=$SUBST_CONTEXT
-  SUBST_CONTEXT=""
-  if [ "$ps_prefix" -eq 1 ]; then
-    ps_kind=subshell
-  elif [ "${cmd:$i:1}" != '$' ]; then
-    ps_kind=procsub
-  fi
-  if [ "$ps_kind" != dollar ]; then UNSAFE=1; fi
+  # コマンド置換 (`$(`)・サブシェル (`(`)・プロセス置換 (`<(` / `>(`) は単独形式に含めない。
+  UNSAFE=1
   i=$((i+ps_prefix))
   while [ "$i" -lt "$n" ] && [ "$depth" -gt 0 ]; do
     ps_c="${cmd:$i:1}"
@@ -530,61 +523,6 @@ _consume_process_substitution() {
       *) ps_word_start=0; i=$((i+1)) ;;
     esac
   done
-  if [ "$ps_kind" = dollar ] \
-    && { [ "$ps_ctx" != dq ] || ! _is_cat_heredoc_substitution "$ps_start" "$i"; }; then
-    UNSAFE=1
-  fi
-}
-
-# _is_cat_heredoc_substitution <start> <end>: cmd の [start, end) が、quote 付き delimiter
-# (`'W'` / `"W"` / `\W`、`<<-` を含む) の heredoc を cat に渡すだけのコマンド置換
-# (`$(cat <<'EOF'` + 改行 + 本文 + 改行 + `EOF` + 空白 + `)`) なら 0 を返す。本文は展開も
-# 実行もされない。本文の行数に比例した bash の文字列操作を避けるため、判定は awk 1 回で行う。
-_is_cat_heredoc_substitution() {
-  local hs_text="${cmd:$1:$(($2 - $1))}" hs_inner hs_result
-  [ "${hs_text:0:2}" = '$(' ] || return 1
-  [ "${hs_text: -1}" = ')' ] || return 1
-  hs_inner="${hs_text:2:$((${#hs_text} - 3))}"
-  hs_result=$(
-    printf '%s\n' "$hs_inner" |
-      LC_ALL=C awk -v sq="'" -v dq='"' -v bs='\\' -v tab="$TAB" '
-        BEGIN { state = 0; ok = 1 }
-        state == 0 {
-          if ($0 ~ /^[ \t]*$/) next
-          if (!match($0, /^[ \t]*cat[ \t]+<<-?[ \t]*/)) { ok = 0; exit }
-          head = substr($0, 1, RLENGTH)
-          decl = substr($0, RLENGTH + 1)
-          strip = (head ~ /<<-/) ? 1 : 0
-          q = substr(decl, 1, 1)
-          if (q == sq || q == dq) {
-            rest = substr(decl, 2)
-            p = index(rest, q)
-            if (p <= 1) { ok = 0; exit }
-            word = substr(rest, 1, p - 1)
-            tail = substr(rest, p + 1)
-          } else if (q == bs) {
-            rest = substr(decl, 2)
-            if (!match(rest, /^[A-Za-z0-9_-]+/)) { ok = 0; exit }
-            word = substr(rest, 1, RLENGTH)
-            tail = substr(rest, RLENGTH + 1)
-          } else { ok = 0; exit }
-          if (word !~ /^[A-Za-z0-9_-]+$/ || tail !~ /^[ \t]*$/) { ok = 0; exit }
-          state = 1
-          next
-        }
-        state == 1 {
-          check = $0
-          if (strip) { while (substr(check, 1, 1) == tab) check = substr(check, 2) }
-          if (check == word) state = 2
-          next
-        }
-        state == 2 {
-          if ($0 !~ /^[ \t]*$/) { ok = 0; exit }
-        }
-        END { print ((ok && state == 2) ? "1" : "0") }
-      '
-  )
-  [ "$hs_result" = "1" ]
 }
 
 # _scan_to_literal: cmd の start 以降で needle 1 文字を bounded window 検索する。
@@ -761,8 +699,13 @@ _judge_standalone() {
     && [ "${js_starts[0]}" -eq 0 ] && [ "${js_starts[1]}" -eq 2 ] \
     && [ "${TREDIR[1]}" -eq 0 ] && [ "${TVAL[0]}" = "cd" ]; then
     # 先頭に `cd <dir> &&` を 1 つだけ置いた形。cd はリテラルで、<dir> は redirect でも
-    # コマンド置換でもない 1 語。
+    # コマンド置換でもない 1 語。cd には heredoc も付けない (宣言時のトークン数が cd の
+    # 2 語以下なら cd 側の heredoc)。
     case "${TVAL[1]}" in *'$('*) return 0 ;; esac
+    local js_pos
+    for js_pos in ${HD_TOKEN_POS[@]+"${HD_TOKEN_POS[@]}"}; do
+      [ "$js_pos" -gt 2 ] || return 0
+    done
     js_cmd=${js_starts[1]}
   else
     return 0
@@ -811,8 +754,8 @@ analyze_and_rewrite() {
   # サブシェル・quote の無い heredoc など単独形式に含めない構文を見たら 1 にする。SEPS は
   # top-level の区切り演算子、TRTGT / TROP は redirect target とその演算子、redir_op は
   # 次の redirect target の演算子。
-  local UNSAFE=0 redir_op="" trt=0 trop="" SUBST_CONTEXT=""
-  local -a SEPS=() TRTGT=() TROP=()
+  local UNSAFE=0 redir_op="" trt=0 trop=""
+  local -a SEPS=() TRTGT=() TROP=() HD_TOKEN_POS=()
   local HDP_OK=0 HDP_END=0 HDP_WORD="" HDP_STRIP=0 HDP_QUOTED=0
   local SCAN_END=0 SCAN_FOUND=0
   local HB_FOUND=0 HB_CONSUMED=0
@@ -865,14 +808,13 @@ analyze_and_rewrite() {
             if [ "${cmd:$i:3}" = '$((' ]; then
               _consume_arithmetic_scope 3
             else
-              SUBST_CONTEXT=dq
               _consume_process_substitution
             fi
           elif [ "${cmd:$((i+1)):1}" = "{" ]; then
             _consume_parameter_expansion
           else
-            # `$[` は旧形式の算術展開。
-            if [ "${cmd:$((i+1)):1}" = "[" ]; then UNSAFE=1; fi
+            # `$[` は旧形式の算術展開。`$\` は行継続を挟んだ `$(` などでありうる。
+            case "${cmd:$((i+1)):1}" in '['|'\') UNSAFE=1 ;; esac
             i=$((i+1))
           fi
           ;;
@@ -943,8 +885,9 @@ analyze_and_rewrite() {
           _consume_process_substitution
         else
           # ANSI-C quoting (`$'...'`) は backslash escape を解釈しないと閉じ quote を
-          # 誤るため、`$[` は旧形式の算術展開のため、単独形式に含めない。
-          case "${cmd:$((i+1)):1}" in "'"|'[') UNSAFE=1 ;; esac
+          # 誤るため、`$[` は旧形式の算術展開のため、`$\` は行継続を挟んだ `$(` などで
+          # ありうるため、単独形式に含めない。
+          case "${cmd:$((i+1)):1}" in "'"|'['|'\') UNSAFE=1 ;; esac
           i=$((i+1))
         fi
         ;;
@@ -1024,6 +967,7 @@ analyze_and_rewrite() {
           if [ "$HDP_OK" -eq 0 ]; then OPAQUE=1; break; fi
           # quote の無い delimiter の本文では $(...) が展開されるため単独形式に含めない。
           if [ "$HDP_QUOTED" -eq 0 ]; then UNSAFE=1; fi
+          HD_TOKEN_POS+=("${#TVAL[@]}")
           HD_DELIMS+=("$HDP_WORD")
           HD_STRIPS+=("$HDP_STRIP")
           HD_QUOTED+=("$HDP_QUOTED")
