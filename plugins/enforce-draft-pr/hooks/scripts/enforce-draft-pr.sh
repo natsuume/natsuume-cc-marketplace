@@ -187,14 +187,19 @@ source "$SCRIPT_DIR/lib/cmd-parser.sh"
 
 # コマンド全体を quote 対応で 1 回スキャンし、 本物の `gh ... pr create` の create 直後に
 # ` --draft` を挿入する。 結果は RW_OUT に、 変更があれば RW_CHANGED=1 を設定する。
+# 単独形式 (冒頭コメント「単独形式 (#567)」) なら RW_STANDALONE=1 を設定する。
 RW_OUT="$COMMAND"
 RW_CHANGED=0
 RW_DENY=0
+RW_STANDALONE=0
+
+# 挿入が要るコマンドが単独形式でないときの deny の理由文。
+NOT_STANDALONE_REASON="enforce-draft-pr: このコマンドは、--draft を付けて自動で許可できる単独の gh pr create ではないため、許可していません (書き換えたコマンドを自動で許可すると、連結したコマンドやコマンド置換も確認なしに実行されるため)。gh pr create を他のコマンドと連結せず、単独で実行してください (先頭の \`cd <dir> &&\` は使えます)。本文は \`--body \"\$(cat <<'EOF' ... EOF)\"\` (quote 付き delimiter の heredoc)、\`--body-file <パス>\`、\`--body-file - <<'EOF'\` のいずれかで渡せます。リダイレクトは \`2>&1\` のような fd の複製と \`/dev/null\` への出力だけ使えます。draft の強制が不要ならこのプラグインを無効化してください。"
 
 # _flush_token: analyze_and_rewrite のトークン走査ループから呼ばれる内部ヘルパー。
 # bash の関数呼び出しは動的スコープなので、 呼び出し元 (analyze_and_rewrite) が
-# local 宣言した cmd/i/tbeg/FRAG/started/tcs/tnl/trd/TVAL/TEND/TSTART/TNL/TREDIR
-# を、 本関数が
+# local 宣言した cmd/i/tbeg/FRAG/started/tcs/tnl/trd/trt/trop/TVAL/TEND/TSTART/TNL/
+# TREDIR/TRTGT/TROP を、 本関数が
 # 同名の local を宣言せずに直接読み書きする。 進行中のトークンが無ければ何もしない。
 _flush_token() {
   [ "$started" -eq 1 ] || return 0
@@ -210,17 +215,23 @@ _flush_token() {
   TSTART+=("$tcs")
   TNL+=("$tnl")
   TREDIR+=("$trd")
+  TRTGT+=("$trt")
+  TROP+=("$trop")
   started=0
   FRAG=()
 }
 
 # _begin_token: token metadata を初期化する。redirect target は argv から除かれるため
 # TREDIR=1 とし、先頭 redirect の target では command-start の pend を後続 word へ残す。
+# redirect target には TRTGT=1 と演算子 (TROP) を記録する (単独形式の判定に使う。IO number
+# は _mark_io_number が TREDIR=1 にするが、target ではないので TRTGT=0 のまま)。
 _begin_token() {
   tbeg=$i
   tnl=$nl
   nl=0
   trd=$redir_next
+  trt=$redir_next
+  if [ "$trt" -eq 1 ]; then trop=$redir_op; else trop=""; fi
   redir_next=0
   if [ "$trd" -eq 1 ]; then
     tcs=0
@@ -236,6 +247,8 @@ _begin_token() {
 # newline だけを escape pair として消費し、escaped backtick を閉じと誤認しない。
 _consume_backtick_substitution() {
   local bt_c bt_nc
+  # バッククォートのコマンド置換は単独形式に含めない (どの文脈に現れても)。
+  UNSAFE=1
   i=$((i+1))
   while [ "$i" -lt "$n" ]; do
     bt_c="${cmd:$i:1}"
@@ -378,6 +391,15 @@ _consume_process_substitution() {
   local ps_prefix=${1:-2}
   local depth=1 ps_sq=0 ps_dq=0 ps_word_start=1 ps_c ps_nc
   local -a PS_HD_DELIMS=() PS_HD_STRIPS=() PS_HD_QUOTED=()
+  # 単独形式の判定: サブシェル (`(`、prefix 1) とプロセス置換 (`<(` / `>(`) は常に含めない。
+  # コマンド置換 (`$(`) は、消費し終えた後で quote 付き heredoc を cat に渡すだけの形かを見る。
+  local ps_start=$i ps_kind=dollar
+  if [ "$ps_prefix" -eq 1 ]; then
+    ps_kind=subshell
+  elif [ "${cmd:$i:1}" != '$' ]; then
+    ps_kind=procsub
+  fi
+  if [ "$ps_kind" != dollar ]; then UNSAFE=1; fi
   i=$((i+ps_prefix))
   while [ "$i" -lt "$n" ] && [ "$depth" -gt 0 ]; do
     ps_c="${cmd:$i:1}"
@@ -480,6 +502,60 @@ _consume_process_substitution() {
       *) ps_word_start=0; i=$((i+1)) ;;
     esac
   done
+  if [ "$ps_kind" = dollar ] && ! _is_cat_heredoc_substitution "$ps_start" "$i"; then
+    UNSAFE=1
+  fi
+}
+
+# _is_cat_heredoc_substitution <start> <end>: cmd の [start, end) が、quote 付き delimiter
+# (`'W'` / `"W"` / `\W`、`<<-` を含む) の heredoc を cat に渡すだけのコマンド置換
+# (`$(cat <<'EOF'` + 改行 + 本文 + 改行 + `EOF` + 空白 + `)`) なら 0 を返す。本文は展開も
+# 実行もされない。本文の行数に比例した bash の文字列操作を避けるため、判定は awk 1 回で行う。
+_is_cat_heredoc_substitution() {
+  local hs_text="${cmd:$1:$(($2 - $1))}" hs_inner hs_result
+  [ "${hs_text:0:2}" = '$(' ] || return 1
+  [ "${hs_text: -1}" = ')' ] || return 1
+  hs_inner="${hs_text:2:$((${#hs_text} - 3))}"
+  hs_result=$(
+    printf '%s\n' "$hs_inner" |
+      LC_ALL=C awk -v sq="'" -v dq='"' -v bs='\\' -v tab="$TAB" '
+        BEGIN { state = 0; ok = 1 }
+        state == 0 {
+          if ($0 ~ /^[ \t]*$/) next
+          if (!match($0, /^[ \t]*cat[ \t]+<<-?[ \t]*/)) { ok = 0; exit }
+          head = substr($0, 1, RLENGTH)
+          decl = substr($0, RLENGTH + 1)
+          strip = (head ~ /<<-/) ? 1 : 0
+          q = substr(decl, 1, 1)
+          if (q == sq || q == dq) {
+            rest = substr(decl, 2)
+            p = index(rest, q)
+            if (p <= 1) { ok = 0; exit }
+            word = substr(rest, 1, p - 1)
+            tail = substr(rest, p + 1)
+          } else if (q == bs) {
+            rest = substr(decl, 2)
+            if (!match(rest, /^[A-Za-z0-9_-]+/)) { ok = 0; exit }
+            word = substr(rest, 1, RLENGTH)
+            tail = substr(rest, RLENGTH + 1)
+          } else { ok = 0; exit }
+          if (word !~ /^[A-Za-z0-9_-]+$/ || tail !~ /^[ \t]*$/) { ok = 0; exit }
+          state = 1
+          next
+        }
+        state == 1 {
+          check = $0
+          if (strip) { while (substr(check, 1, 1) == tab) check = substr(check, 2) }
+          if (check == word) state = 2
+          next
+        }
+        state == 2 {
+          if ($0 !~ /^[ \t]*$/) { ok = 0; exit }
+        }
+        END { print ((ok && state == 2) ? "1" : "0") }
+      '
+  )
+  [ "$hs_result" = "1" ]
 }
 
 # _scan_to_literal: cmd の start 以降で needle 1 文字を bounded window 検索する。
@@ -612,6 +688,57 @@ _scan_heredoc_body() {
   if [ "$HB_CONSUMED" -gt "$tail_len" ]; then HB_CONSUMED=$tail_len; fi
 }
 
+# _judge_standalone: analyze_and_rewrite の走査結果 (TVAL / TSTART / TNL / TREDIR / TRTGT /
+# TROP / SEPS / UNSAFE) から単独形式かを判定し、RW_STANDALONE に 1 / 0 を書く
+# (冒頭コメント「単独形式 (#567)」)。呼び出し元の local を動的スコープで読む。
+_judge_standalone() {
+  RW_STANDALONE=0
+  [ "$UNSAFE" -eq 0 ] || return 0
+
+  local js_t js_n=${#TVAL[@]} js_v js_op
+  local -a js_starts=()
+  for ((js_t = 0; js_t < js_n; js_t++)); do
+    if [ "${TRTGT[$js_t]}" -eq 1 ]; then
+      # リダイレクトは fd の複製と /dev/null への出力だけ。
+      js_v="$(unquote_token "${TVAL[$js_t]}")"
+      js_op="${TROP[$js_t]}"
+      case "$js_op" in
+        '>&')
+          [[ "$js_v" =~ ^[0-9]+$ ]] || [ "$js_v" = "/dev/null" ] || return 0
+          ;;
+        '<&')
+          [[ "$js_v" =~ ^[0-9]+$ ]] || return 0
+          ;;
+        '>'|'>>'|'&>'|'&>>')
+          [ "$js_v" = "/dev/null" ] || return 0
+          ;;
+        *)
+          return 0
+          ;;
+      esac
+      continue
+    fi
+    [ "${TREDIR[$js_t]}" -eq 1 ] && continue
+    # 改行で始まる行もコマンドとして数える (コメントはトークンにならない)。
+    if [ "${TSTART[$js_t]}" -eq 1 ] || [ "${TNL[$js_t]}" -eq 1 ]; then
+      js_starts+=("$js_t")
+    fi
+  done
+
+  if [ "${#js_starts[@]}" -eq 1 ] && [ "${#SEPS[@]}" -eq 0 ]; then
+    RW_STANDALONE=1
+    return 0
+  fi
+  # 先頭に `cd <dir> &&` を 1 つだけ置いた形。cd のコマンドは redirect を含まない 2 語。
+  if [ "${#js_starts[@]}" -eq 2 ] && [ "${#SEPS[@]}" -eq 1 ] && [ "${SEPS[0]}" = "&&" ] \
+    && [ "${js_starts[0]}" -eq 0 ] && [ "${js_starts[1]}" -eq 2 ] \
+    && [ "${TREDIR[1]}" -eq 0 ] \
+    && [ "$(unquote_token "${TVAL[0]}")" = "cd" ]; then
+    RW_STANDALONE=1
+  fi
+  return 0
+}
+
 analyze_and_rewrite() {
   local LC_ALL=C
   local cmd="$1"
@@ -629,6 +756,12 @@ analyze_and_rewrite() {
   # heredoc pending キュー (出現順 FIFO)。
   local -a HD_DELIMS=() HD_STRIPS=() HD_QUOTED=()
   local OPAQUE=0
+  # 単独形式の判定に使う走査中の記録 (冒頭コメント「単独形式 (#567)」)。UNSAFE は置換・
+  # サブシェル・quote の無い heredoc など単独形式に含めない構文を見たら 1 にする。SEPS は
+  # top-level の区切り演算子、TRTGT / TROP は redirect target とその演算子、redir_op は
+  # 次の redirect target の演算子。
+  local UNSAFE=0 redir_op="" trt=0 trop=""
+  local -a SEPS=() TRTGT=() TROP=()
   local HDP_OK=0 HDP_END=0 HDP_WORD="" HDP_STRIP=0 HDP_QUOTED=0
   local SCAN_END=0 SCAN_FOUND=0
   local HB_FOUND=0 HB_CONSUMED=0
@@ -803,8 +936,8 @@ analyze_and_rewrite() {
         redir_next=1
         nc="${cmd:$((i+1)):1}"
         case "$nc" in
-          '>'|'|'|'&') i=$((i+2)) ;;
-          *) i=$((i+1)) ;;
+          '>'|'|'|'&') redir_op=">$nc"; i=$((i+2)) ;;
+          *) redir_op=">"; i=$((i+1)) ;;
         esac
         ;;
       '<')
@@ -821,16 +954,19 @@ analyze_and_rewrite() {
           redir_next=1
           nc="${cmd:$((i+1)):1}"
           case "$nc" in
-            '&'|'>') i=$((i+2)) ;;
-            *) i=$((i+1)) ;;
+            '&'|'>') redir_op="<$nc"; i=$((i+2)) ;;
+            *) redir_op="<"; i=$((i+1)) ;;
           esac
         elif [ "${cmd:$((i+2)):1}" = "<" ]; then
           # herestring `<<<`。 heredoc ではない。 3 文字進めて通常のトークン境界にする。
           redir_next=1
+          redir_op="<<<"
           i=$((i+3))
         else
           _parse_heredoc_declaration
           if [ "$HDP_OK" -eq 0 ]; then OPAQUE=1; break; fi
+          # quote の無い delimiter の本文では $(...) が展開されるため単独形式に含めない。
+          if [ "$HDP_QUOTED" -eq 0 ]; then UNSAFE=1; fi
           HD_DELIMS+=("$HDP_WORD")
           HD_STRIPS+=("$HDP_STRIP")
           HD_QUOTED+=("$HDP_QUOTED")
@@ -864,6 +1000,7 @@ analyze_and_rewrite() {
         ;;
       ';')
         _flush_token
+        SEPS+=(";")
         pend=1
         i=$((i+1))
         ;;
@@ -873,9 +1010,17 @@ analyze_and_rewrite() {
         if [ "$c" = "&" ] && [ "$nc" = ">" ]; then
           # Bash の combined redirect `&>` / `&>>`。command boundary ではない。
           redir_next=1
-          if [ "${cmd:$((i+2)):1}" = ">" ]; then i=$((i+3)); else i=$((i+2)); fi
+          if [ "${cmd:$((i+2)):1}" = ">" ]; then
+            redir_op="&>>"; i=$((i+3))
+          else
+            redir_op="&>"; i=$((i+2))
+          fi
         else
-          if [ "$nc" = "$c" ]; then i=$((i+2)); else i=$((i+1)); fi
+          if [ "$nc" = "$c" ]; then
+            SEPS+=("$c$c"); i=$((i+2))
+          else
+            SEPS+=("$c"); i=$((i+1))
+          fi
           pend=1
         fi
         ;;
@@ -883,7 +1028,8 @@ analyze_and_rewrite() {
         if [ "$started" -eq 1 ]; then
           # `$()` / `$((...))` は直前の `$` branch で丸ごと消費済み。
           # ここに到達するトークン途中の `(` は関数定義 / 配列代入等の
-          # 構文として 1 文字進める。
+          # 構文として 1 文字進める (単独形式には含めない)。
+          UNSAFE=1
           i=$((i+1))
         else
           # コマンド位置の `((...))` は算術コマンド、`(...)` は
@@ -898,7 +1044,9 @@ analyze_and_rewrite() {
         fi
         ;;
       ')')
+        # top-level の閉じ括弧は単独形式に含めない。
         _flush_token
+        UNSAFE=1
         pend=1; i=$((i+1))
         ;;
       *)
@@ -1062,6 +1210,8 @@ analyze_and_rewrite() {
     return
   fi
 
+  _judge_standalone
+
   local m=${#INS[@]}
   if [ "$m" -eq 0 ]; then RW_CHANGED=0; RW_OUT="$cmd"; return; fi
   # オフセットは昇順なので、 後ろから挿入して前方オフセットの不変性を保つ。
@@ -1091,6 +1241,18 @@ fi
 
 # どの invocation も既に draft 指定済みなら書き換え不要。
 [ "$RW_CHANGED" -eq 1 ] || exit 0
+
+# 書き換えが要るコマンドは、単独形式のときだけ allow を返す。
+if [ "$RW_STANDALONE" -ne 1 ]; then
+  jq -n --arg reason "$NOT_STANDALONE_REASON" '{
+    "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "permissionDecision": "deny",
+      "permissionDecisionReason": $reason
+    }
+  }'
+  exit 0
+fi
 
 jq -n --arg cmd "$RW_OUT" '{
   "hookSpecificOutput": {
