@@ -335,7 +335,10 @@ def prepare_state(
 ) -> Path:
     """隔離した TMPDIR 配下に state file / pending マーカー / 任意のマーカーを置く。"""
     state_dir = state_dir_of(env)
+    # hook は実行ユーザーだけが書き込めるディレクトリのマーカーしか使わない (#574) ため、
+    # umask に依らず 700 にする。
     state_dir.mkdir(parents=True, exist_ok=True)
+    state_dir.chmod(0o700)
     if model is not None:
         (state_dir / f"model-{SESSION_ID}").write_text(model, encoding="utf-8")
     if pending:
