@@ -22,9 +22,10 @@ agent-discipline の hook は、配送済みマーカーを ``${TMPDIR:-/tmp}`` 
 - check-uncommitted-on-session-start.sh: 警告しない
 - inject-always.sh: マーカーを消さない (本文の配送は続ける)
 
-新しく作るディレクトリは、実行ユーザーだけが読み書きできる権限 (700) にする。他のユーザーが
-所有するディレクトリは root 権限なしには作れないため、テストではグループ・その他が書き込める
-ディレクトリと symlink のディレクトリで、所有者以外の条件を確かめる。
+新しく作るディレクトリは、実行ユーザーだけが読み書きできる権限 (700) にする。実行ユーザーが
+所有し、グループやその他のユーザーが書き込めるディレクトリ (旧版が umask のまま作ったもの) は、
+700 に絞り直してから使う。他のユーザーが所有するディレクトリは root 権限なしには作れないため、
+テストでは symlink のディレクトリで、信頼できないディレクトリを使わないことを確かめる。
 """
 
 from __future__ import annotations
@@ -44,8 +45,8 @@ SESSION_ID = "state-dir-trust-session"
 STATE_DIR_NAME = "agent-discipline-state"
 MARKERS_DIR_NAME = "agent-discipline-markers"
 
-# 信頼できないディレクトリの作り方。
-UNTRUSTED_KINDS = ("group-and-world-writable", "symlink")
+# 信頼できないディレクトリの作り方 (他のユーザーが所有するディレクトリはテストで作れない)。
+UNTRUSTED_KINDS = ("symlink",)
 
 
 class StateDirTrustTest(unittest.TestCase):
@@ -88,11 +89,8 @@ class StateDirTrustTest(unittest.TestCase):
 
     def make_untrusted_dir(self, name: str, kind: str) -> Path:
         """信頼できないディレクトリを作り、マーカーが置かれうる実体のディレクトリを返す。"""
+        self.assertEqual("symlink", kind)
         path = self.tmpdir / name
-        if kind == "group-and-world-writable":
-            path.mkdir()
-            path.chmod(0o777)
-            return path
         target = self.temp / f"{name}-target"
         target.mkdir(mode=0o700)
         path.symlink_to(target, target_is_directory=True)
@@ -147,6 +145,49 @@ class StateDirTrustTest(unittest.TestCase):
         )
         self.assertIn("additionalContext", output)
         self.assert_private(self.tmpdir / MARKERS_DIR_NAME)
+
+    # ------------------------------------------------------------------
+    # 実行ユーザーが所有するディレクトリは、700 に絞り直して使う
+    # ------------------------------------------------------------------
+
+    def test_own_writable_state_dir_is_tightened_and_used(self) -> None:
+        state_dir = self.tmpdir / STATE_DIR_NAME
+        state_dir.mkdir()
+        state_dir.chmod(0o777)
+        self.assertIn("additionalContext", self.auto_prompt())
+        self.assert_private(state_dir)
+        self.assertTrue((state_dir / f"delivered-auto-{SESSION_ID}").is_file())
+        self.assertEqual("", self.auto_prompt())
+
+    def test_own_writable_state_dir_markers_are_removed_on_session_start(self) -> None:
+        state_dir = self.tmpdir / STATE_DIR_NAME
+        state_dir.mkdir()
+        state_dir.chmod(0o777)
+        marker = state_dir / f"delivered-rules-2-{SESSION_ID}"
+        marker.write_text("", encoding="utf-8")
+        self.run_script(
+            "inject-always.sh",
+            {"hook_event_name": "SessionStart", "session_id": SESSION_ID},
+        )
+        self.assert_private(state_dir)
+        self.assertFalse(marker.exists())
+
+    def test_own_writable_markers_dir_is_tightened_and_used(self) -> None:
+        markers_dir = self.tmpdir / MARKERS_DIR_NAME
+        markers_dir.mkdir()
+        markers_dir.chmod(0o775)
+        repo = self.make_dirty_repo()
+        output = self.run_script(
+            "check-uncommitted-on-session-start.sh",
+            {
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": SESSION_ID,
+                "permission_mode": "auto",
+                "cwd": str(repo),
+            },
+        )
+        self.assertIn("additionalContext", output)
+        self.assert_private(markers_dir)
 
     # ------------------------------------------------------------------
     # 信頼できないディレクトリはマーカーに使わない
