@@ -7,7 +7,9 @@
 # 実行ユーザーのファイルを書き換えられたりする (#574)。そのため、次をすべて満たすディレクトリ
 # だけをマーカーに使う。満たさないときにどう振る舞うかは呼び出し側が決める。
 # 実行ユーザーが所有し、グループやその他のユーザーが書き込めるディレクトリは、旧版 (7.0.0) が
-# umask のままの権限で作ったものでありうるため、700 に絞り直してから確かめる。
+# umask のままの権限で作ったものでありうるため、700 に絞り直してから確かめる。絞り直したときは、
+# 書き込めた間に他のユーザーが置いたかもしれない中身 (symlink と、実行ユーザーが所有していない
+# エントリ) を消す。絞り直した後は他のユーザーが中に書き込めないため、それ以降は置かれない。
 #
 #   - symlink ではないディレクトリである
 #   - 実行ユーザーが所有している (`[ -O ]`)
@@ -26,14 +28,28 @@ _agent_discipline_state_dir_private() {
   [ "${perms:5:1}" != "w" ] && [ "${perms:8:1}" != "w" ]
 }
 
+# _agent_discipline_state_dir_scrub DIR
+#   DIR 直下の symlink と、実行ユーザーが所有していないエントリを消す。実行ユーザーが所有する
+#   ファイルは他のユーザーには作れないため残す。消せないもの (他のユーザーのディレクトリ等) は
+#   そのままにする。
+_agent_discipline_state_dir_scrub() {
+  local entry
+  for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    if [ -L "$entry" ] || { [ -e "$entry" ] && [ ! -O "$entry" ]; }; then
+      rm -f "$entry" 2>/dev/null
+    fi
+  done
+}
+
 # agent_discipline_state_dir_trusted DIR
 #   DIR が上記をすべて満たすときだけ 0 を返す。DIR が無いときは 1 を返す。
-#   実行ユーザーが所有するディレクトリが書込可能なら、700 に絞り直してから確かめる。
+#   実行ユーザーが所有するディレクトリが書込可能なら、700 に絞り直して中身を片付けてから確かめる。
 agent_discipline_state_dir_trusted() {
   local dir="$1"
   [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] || return 1
   if ! _agent_discipline_state_dir_private "$dir"; then
     chmod 700 "$dir" 2>/dev/null || return 1
+    _agent_discipline_state_dir_scrub "$dir"
   fi
   _agent_discipline_state_dir_private "$dir"
 }
