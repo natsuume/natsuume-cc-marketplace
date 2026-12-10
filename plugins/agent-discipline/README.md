@@ -414,6 +414,11 @@ agent-discipline/
 - **pin 更新後の実機確認**: 存在しないモデル名を pin しても hook はエラーにならないため、 pin を更新したら、 4 本の hook (`gh issue create` / `gh issue edit` / `gh pr create` / `gh pr edit`) それぞれについて、 禁止表現を含む本文で block されることと、 問題の無い本文で通過することを実機で確認する。 GitHub に投稿しないよう、 リポジトリ外の使い捨てディレクトリの `.claude/settings.json` に hooks.json と同じ hook を置き、 PATH の先頭に何もしない偽の `gh` を置いたうえで、 そのディレクトリで `claude -p` に各 command を実行させて hook の判定を見る
 - **check-uncommitted の発火タイミング制約**: 最初のプロンプト時点で worktree が clean だと、 同 session 中に後から発生した未コミット変更は検知しない (上記参照)
 - **配送済みマーカーは OS の tmp cleanup による自然消去のみ**: `${TMPDIR:-/tmp}/agent-discipline-state/` 配下の配送済みマーカーに明示的な保持期間 (retention) 処理は無く、`check-uncommitted-on-session-start.sh` が使う `agent-discipline-markers/` とは別 namespace を使う
+- **マーカーは実行ユーザーだけのディレクトリにだけ置く**: `agent-discipline-state/` と `agent-discipline-markers/` は、symlink でなく、実行ユーザーが所有し、グループとその他のユーザーが書き込めない場合にだけマーカーに使う (`hooks/scripts/lib/state-dir.sh`。新しく作るときは 700 で作る)。`/tmp` を他のユーザーと共有するホストで、他のユーザーが先に作ったディレクトリを使うと、マーカーを置かれて配送を止められたり、リンクを辿ってファイルを書き換えられたりするため。条件を満たさないときは、スクリプトごとに次のように振る舞う
+  - `auto-mode.md` と part 2/3: マーカーを使わず毎回配送する
+  - 暫定ルール: SessionStart でだけ配送する
+  - 未コミット変更の警告: 出さない
+  - SessionStart でのマーカーの削除: しない
 - **compact 直後のギャップ**: `SessionStart(source=compact)` 後、次のユーザプロンプトまでは part 1 要素 (delivery-note + `always-1.md`) のみが再注入され、残りの要素 (part 2/3・part 3/3) は再配送されない (`UserPromptSubmit` はユーザプロンプトでしか発火しないため)。compact 後に agentic loop が自動継続する経路では、この間の推論は part 1 の delivery-note (自己修復指示) と compact summary 内の痕跡に依存する。常時ルール全文を単一要素に連結する構成でも同経路では persisted-output (2KB プレビュー) しか届かないため、分割配送による劣化ではない
 - **exactly-once は保証しない**: hook 出力に配送 ACK が無いため、マーカー書込後に配送が失われた場合の再送はできない (SessionStart での全マーカーリセットが回復手段)。逆に TMPDIR 掃除等でマーカーが消えた場合は再配送される (重複は無害)
 
