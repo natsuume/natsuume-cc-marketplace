@@ -25,9 +25,10 @@ agent-discipline の hook は、配送済みマーカーを ``${TMPDIR:-/tmp}`` 
 新しく作るディレクトリは、実行ユーザーだけが読み書きできる権限 (700) にする。実行ユーザーが
 所有し、グループやその他のユーザーが書き込めるディレクトリ (旧版が umask のまま作ったもの) は、
 書き込めた間に他のユーザーが置いたかもしれない中身を信頼せず、ディレクトリごと退けて 700 で
-作り直してから使う (中にあった自分のマーカーも失うので、1 回多く配送されうる)。他のユーザーが
-所有するディレクトリは root 権限なしには作れないため、
-テストでは symlink のディレクトリで、信頼できないディレクトリを使わないことを確かめる。
+作り直してから使う (中にあった自分のマーカーも失うので、多く配送されうる)。作り直せないときは
+使わない。他のユーザーが所有するディレクトリは root 権限なしには作れないため、``PATH`` の先頭に
+置いた偽の ``ls`` で ``ls -ldn`` の uid を差し替えて確かめる。作り直せない場合は偽の ``mv`` で
+確かめる。
 """
 
 from __future__ import annotations
@@ -74,12 +75,20 @@ class StateDirTrustTest(unittest.TestCase):
         return self.plugin / "hooks" / "scripts" / name
 
     def run_script(
-        self, name: str, payload: dict[str, str], *args: str, cwd: Path = ROOT
+        self,
+        name: str,
+        payload: dict[str, str],
+        *args: str,
+        cwd: Path = ROOT,
+        path_prefix: Path | None = None,
     ) -> str:
+        env = {**os.environ, "TMPDIR": str(self.tmpdir)}
+        if path_prefix is not None:
+            env["PATH"] = f"{path_prefix}{os.pathsep}{env['PATH']}"
         result = subprocess.run(
             ["/bin/bash", str(self.script(name)), *args],
             cwd=cwd,
-            env={**os.environ, "TMPDIR": str(self.tmpdir)},
+            env=env,
             input=json.dumps(payload),
             text=True,
             capture_output=True,
@@ -110,7 +119,7 @@ class StateDirTrustTest(unittest.TestCase):
         (repo / "dirty.txt").write_text("uncommitted\n", encoding="utf-8")
         return repo
 
-    def auto_prompt(self) -> str:
+    def auto_prompt(self, path_prefix: Path | None = None) -> str:
         return self.run_script(
             "inject-auto.sh",
             {
@@ -118,7 +127,17 @@ class StateDirTrustTest(unittest.TestCase):
                 "session_id": SESSION_ID,
                 "permission_mode": "auto",
             },
+            path_prefix=path_prefix,
         )
+
+    def make_shim(self, name: str, body: str) -> Path:
+        """PATH の先頭に置く偽のコマンドを作り、そのディレクトリを返す。"""
+        shims = self.temp / "shims"
+        shims.mkdir(exist_ok=True)
+        shim = shims / name
+        shim.write_text("#!/bin/bash\n" + body, encoding="utf-8")
+        shim.chmod(0o755)
+        return shims
 
     def assert_private(self, path: Path) -> None:
         mode = stat.S_IMODE(path.stat().st_mode)
@@ -214,6 +233,33 @@ class StateDirTrustTest(unittest.TestCase):
     # ------------------------------------------------------------------
     # 信頼できないディレクトリはマーカーに使わない
     # ------------------------------------------------------------------
+
+    def test_dir_owned_by_another_user_is_not_used(self) -> None:
+        # ls -ldn だけ uid を差し替え、他のユーザーが所有するディレクトリに見せる。
+        real_ls = shutil.which("ls")
+        shims = self.make_shim(
+            "ls",
+            f'''for arg in "$@"; do
+  if [ "$arg" = "-ldn" ]; then
+    "{real_ls}" "$@" | awk '{{ $3 = "99999"; print }}'
+    exit
+  fi
+done
+exec "{real_ls}" "$@"
+''',
+        )
+        self.assertIn("additionalContext", self.auto_prompt(shims))
+        self.assertIn("additionalContext", self.auto_prompt(shims))
+        self.assertEqual([], list((self.tmpdir / STATE_DIR_NAME).iterdir()))
+
+    def test_writable_dir_that_cannot_be_recreated_is_not_used(self) -> None:
+        state_dir = self.tmpdir / STATE_DIR_NAME
+        state_dir.mkdir()
+        state_dir.chmod(0o777)
+        shims = self.make_shim("mv", "exit 1\n")
+        self.assertIn("additionalContext", self.auto_prompt(shims))
+        self.assertIn("additionalContext", self.auto_prompt(shims))
+        self.assertEqual([], list(state_dir.iterdir()))
 
     def test_inject_auto_delivers_every_time_with_untrusted_state_dir(self) -> None:
         for kind in UNTRUSTED_KINDS:
