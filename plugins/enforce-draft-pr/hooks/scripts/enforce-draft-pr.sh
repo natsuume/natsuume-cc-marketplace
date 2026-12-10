@@ -1,6 +1,18 @@
 #!/bin/bash
 # enforce-draft-pr.sh
-# `gh pr create` に `--draft` を自動付与する PreToolUse フック。
+# draft 指定の無い `gh pr create` を deny し、`--draft` を付けて実行し直すよう案内する
+# PreToolUse フック。
+#
+# ## 書き換えずに deny する理由 (#567)
+#
+# #567 より前は `create` の直後に ` --draft` を挿入し、 書き換えたコマンドに
+# `permissionDecision: "allow"` を付けて返していた。 allow は Claude Code の許可確認を
+# 省くため、 同じコマンドに連結した処理 (`&& rm ...` やコマンド置換など) まで確認なしに
+# 実行されうる。 このスキャナは bash の文法をすべては再現できず、 解釈が bash とずれた箇所が
+# そのまま許可のすり抜けになる。 そこで hook は allow もコマンドの書き換えも返さず、 draft
+# 指定の無い invocation を見つけたら deny して付け直しを案内する。 実行するコマンドの許可は
+# Claude Code の通常の許可フローに任せるので、 スキャナの誤りは draft 指定の見逃しか誤った
+# deny にとどまる。
 #
 # ## 設計
 #
@@ -14,9 +26,8 @@
 #     `GH_TOKEN=x gh pr create` (env prefix) / 行継続・チェーンを検出できない
 #
 # 本実装はコマンド全体を **1 回のクォート対応スキャン** でトークン化し、 各 top-level
-# コマンドの先頭が `[env]* gh [global-flags]* pr create` のときだけ、 `create` トークンの
-# 末尾オフセット直後に ` --draft` を挿入する。 挿入以外の文字 (引数 / body / 空白 / タブ /
-# 改行 / 区切り / コメント / heredoc 本文) は **1 バイトも変更しない** (offset insert)。
+# コマンドの先頭が `[env]* gh [global-flags]* pr create` のときだけ、 その invocation の
+# draft 指定を判定する。
 #
 # ## トークン構築 (index ベース、O(n) 保証)
 #
@@ -31,11 +42,12 @@
 # `printf -v` で 1 回だけ連結する (=「行継続を含むトークンだけ」 O(区間数) の追加コストを
 # 払い、増加中の文字列への反復 append は行わない設計)。
 #
-# ## なぜ 1 回スキャンか (コマンド / PR body を壊さないため)
+# ## なぜ 1 回スキャンか (本文中の文字列を invocation と誤認しないため)
 #
-# `--draft` 挿入のためコマンドを書き換える hook なので、 検出が **クォート非対応** だと
-# `--body "...gh pr create..."` のように本文内に "gh pr create" を含むケースで本文側に
-# 誤挿入し PR 本文を破壊する。 クォート対応スキャンでは quoted な `--body "..."` は
+# 検出が **クォート非対応** だと、 `--body "...gh pr create..."` のように本文内に
+# "gh pr create" を含むケースで本文側を invocation と誤認する (#567 より前の書き換え方式
+# では、 本文側に ` --draft` を誤挿入して PR 本文を破壊した)。 クォート対応スキャンでは
+# quoted な `--body "..."` は
 # **不透明な単一トークン** になるため、 本文内の "pr create" / 改行 / 区切り文字 / `#` は
 # invocation 検出に一切影響しない。 heredoc 本文も同様に不透明データとして扱う (後述)。
 # また segment 分割を中間文字列プロトコルに頼らず offset で直接扱うため、 本文行が偶然
@@ -74,7 +86,7 @@
 #
 # `$(...)` command substitution / legacy backtick / subshell `(...)` 内部は不介入と
 # する。paren depth を追跡し、scope 内の空白 / separator で token や command-start
-# を分割しない。これは内部 invocation への誤挿入を防ぐだけでなく、
+# を分割しない。これは内部 invocation の誤検出を防ぐだけでなく、
 # parameter expansion / 算術展開 / process substitution も独立した quote・comment・
 # heredoc 境界で消費する。`TOKEN=$(...) gh pr create ...` の assignment を
 # 1 token のまま保ち、後続の
@@ -96,19 +108,18 @@
 # で bypass できるため、 解析できない領域が生じた時点で fail-closed に倒す。 冒頭の粗
 # フィルタ (`*gh*pr*create*`) を通過した入力のみがこのスキャナに到達するため、
 # `gh pr create` 風の文字列を全く含まない無関係コマンドがこの deny に到達することはない。
-# fallback より前に separator (`;`/`&&`/`||`/`|`/`&`) で完結した invocation があっても、
-# deny が全体に優先するため ` --draft` 挿入は行わない (旧契約の 「完結済み invocation
-# への挿入は有効」 は廃止)。
+# fallback より前に separator (`;`/`&&`/`||`/`|`/`&`) で完結した invocation に draft 指定が
+# 無くても、 opaque fallback の deny (理由文も fallback のもの) が全体に優先する。
 #
 # ## 行継続のスキャナ内処理
 #
-# 解析前の一括 `normalize_line_continuations` 呼び出しは行わない (原文保持を offset
-# insert のみで保証するため)。 quote 外 および double quote 内の `\<LF>` は行継続として
+# 解析前の一括 `normalize_line_continuations` 呼び出しは行わない (#567 より前は、 書き換え
+# 後のコマンドの原文保持を offset insert だけで保証するためだった)。 quote 外 および double
+# quote 内の `\<LF>` は行継続として
 # 扱う (トークンを連結し、 行境界にしない = command-start / 物理行フラグを立てない)。
 # single quote 内 および quoted heredoc 本文内の `\<LF>` は literal データとして扱う
-# (delimiter 行継続判定を除く)。 出力コマンド文字列は原文保持 (挿入のみ) であり、
-# 行継続の除去は **トークンの論理値** (フラグ名・`--draft=` 値の判定に使う) にのみ適用
-# される。
+# (delimiter 行継続判定を除く)。 行継続の除去は **トークンの論理値** (フラグ名・
+# `--draft=` 値の判定に使う) にのみ適用される。
 #
 # ## --draft=false (明示的 非 draft) の扱い
 #
@@ -159,14 +170,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/cmd-parser.sh
 source "$SCRIPT_DIR/lib/cmd-parser.sh"
 
-# コマンド全体を quote 対応で 1 回スキャンし、 本物の `gh ... pr create` の create 直後に
-# ` --draft` を挿入する。 結果は RW_OUT に、 変更があれば RW_CHANGED=1 を設定する。
-RW_OUT="$COMMAND"
-RW_CHANGED=0
-RW_DENY=0
+# コマンド全体を quote 対応で 1 回スキャンし、 本物の `gh ... pr create` の draft 指定を
+# 判定する。 draft 指定の無い invocation があれば MISSING_DRAFT=1 を、 明示的な非 draft
+# 指定か opaque fallback があれば DENY_NON_DRAFT=1 を設定する。
+MISSING_DRAFT=0
+DENY_NON_DRAFT=0
 
-# _flush_token: analyze_and_rewrite のトークン走査ループから呼ばれる内部ヘルパー。
-# bash の関数呼び出しは動的スコープなので、 呼び出し元 (analyze_and_rewrite) が
+# _flush_token: analyze_invocations のトークン走査ループから呼ばれる内部ヘルパー。
+# bash の関数呼び出しは動的スコープなので、 呼び出し元 (analyze_invocations) が
 # local 宣言した cmd/i/tbeg/FRAG/started/tcs/tnl/trd/TVAL/TEND/TSTART/TNL/TREDIR
 # を、 本関数が
 # 同名の local を宣言せずに直接読み書きする。 進行中のトークンが無ければ何もしない。
@@ -586,7 +597,7 @@ _scan_heredoc_body() {
   if [ "$HB_CONSUMED" -gt "$tail_len" ]; then HB_CONSUMED=$tail_len; fi
 }
 
-analyze_and_rewrite() {
+analyze_invocations() {
   local LC_ALL=C
   local cmd="$1"
   local n=${#cmd} i=0
@@ -813,7 +824,7 @@ analyze_and_rewrite() {
         ;;
       "$NL")
         # **改行は command-start にしない** (pend は立てない): here-doc 本文の各行を
-        # 新規コマンドと誤認して本文に --draft を挿入し破壊するのを防ぐため。 代わりに
+        # 新規コマンドと誤認するのを防ぐため。 代わりに
         # nl=1 を立て、 次のトークンに「物理行頭」フラグ (TNL) を付ける。 pending
         # heredoc があれば、 ここから本文モードに入り delimiter 行まで丸ごとスキップする。
         _flush_token
@@ -884,7 +895,7 @@ analyze_and_rewrite() {
   _flush_token
 
   local ntok=${#TVAL[@]} t=0 v
-  local -a INS=()   # ` --draft` を挿入するオフセット (昇順)
+  local -a INS=()   # draft 指定の無い invocation の `create` 末尾オフセット (#567 より前の挿入位置)
   while [ "$t" -lt "$ntok" ]; do
     if [ "${TSTART[$t]}" -eq 1 ] && [ "${TREDIR[$t]}" -eq 0 ]; then
       local k=$t
@@ -1012,7 +1023,7 @@ analyze_and_rewrite() {
                   # 全体判定する (このループ内で per-invocation に判定すると、 fallback が
                   # 対象 invocation の外側で発動したケースを見逃す)。
                   if [ "$off" -eq 1 ]; then
-                    RW_DENY=1
+                    DENY_NON_DRAFT=1
                   elif [ "$on" -eq 0 ]; then
                     INS+=("${TEND[$cidx]}")
                   fi
@@ -1028,51 +1039,39 @@ analyze_and_rewrite() {
 
   # opaque fallback (#144) が発動していたら、 発動位置 (対象 invocation の引数領域内か、
   # 別コマンドの領域か) に依らず常に deny する (契約 1 本化。 fallback 以降は解析不能な
-  # ため、 挿入対象があっても書き換えを返さず、 コマンド文字列は原文のまま返す)。
+  # ため、 draft 指定の無い invocation があっても fallback の理由で deny する)。
   if [ "$OPAQUE" -eq 1 ]; then
-    RW_DENY=1
-    RW_CHANGED=0
-    RW_OUT="$cmd"
+    DENY_NON_DRAFT=1
     return
   fi
 
-  local m=${#INS[@]}
-  if [ "$m" -eq 0 ]; then RW_CHANGED=0; RW_OUT="$cmd"; return; fi
-  # オフセットは昇順なので、 後ろから挿入して前方オフセットの不変性を保つ。
-  local result="$cmd" idx=$((m-1)) off
-  while [ "$idx" -ge 0 ]; do
-    off="${INS[$idx]}"
-    result="${result:0:$off} --draft${result:$off}"
-    idx=$((idx-1))
-  done
-  RW_CHANGED=1; RW_OUT="$result"
+  if [ "${#INS[@]}" -gt 0 ]; then MISSING_DRAFT=1; fi
 }
 
-analyze_and_rewrite "$COMMAND"
+analyze_invocations "$COMMAND"
 
 # `--draft=false` 等の明示的 非 draft 指定、 または未対応 heredoc delimiter 構文による
 # opaque fallback (発動位置に依らず) は enforce 方針違反 / 解析不能として deny する。
-if [ "$RW_DENY" -eq 1 ]; then
+if [ "$DENY_NON_DRAFT" -eq 1 ]; then
   jq -n '{
     "hookSpecificOutput": {
       "hookEventName": "PreToolUse",
       "permissionDecision": "deny",
-      "permissionDecisionReason": "enforce-draft-pr: `--draft=false` のように非 draft を明示する PR 作成、または未対応の heredoc delimiter 構文のため draft 指定を解析できないコマンドはこのプラグインの方針 (PR は必ず draft で起こす) で許可していません。`--draft=false` を外して draft PR を作成するか、heredoc の delimiter を単純な形 (`<<EOF` / `<<'"'"'EOF'"'"'` 等) に書き直すか、draft 強制が不要ならこのプラグインを無効化してください。"
+      "permissionDecisionReason": "enforce-draft-pr: `--draft=false` のように非 draft を明示する PR 作成、または未対応の heredoc delimiter 構文のため draft 指定を解析できないコマンドはこのプラグインの方針 (PR は必ず draft で起こす) で許可していません。`--draft=false` を `--draft` に置き換えて draft PR を作成するか、heredoc の delimiter を単純な形 (`<<EOF` / `<<'"'"'EOF'"'"'` 等) に書き直すか、draft 強制が不要ならこのプラグインを無効化してください。"
     }
   }'
   exit 0
 fi
 
-# どの invocation も既に draft 指定済みなら書き換え不要。
-[ "$RW_CHANGED" -eq 1 ] || exit 0
+# どの invocation も既に draft 指定済みなら介入しない。 実行の許可は通常の許可フローに任せる。
+[ "$MISSING_DRAFT" -eq 1 ] || exit 0
 
-jq -n --arg cmd "$RW_OUT" '{
+# draft 指定の無い invocation があれば、 書き換えて allow を返さず deny し、 付け直しを案内する
+# (理由は冒頭の 「書き換えずに deny する理由 (#567)」)。
+jq -n '{
   "hookSpecificOutput": {
     "hookEventName": "PreToolUse",
-    "permissionDecision": "allow",
-    "permissionDecisionReason": "PR は draft として作成されます",
-    "updatedInput": {
-      "command": $cmd
-    }
+    "permissionDecision": "deny",
+    "permissionDecisionReason": "enforce-draft-pr: draft 指定の無い `gh pr create` を含むため、このコマンドは実行していません。このプラグインの方針 (PR は必ず draft で起こす) により、`gh pr create` に --draft を付けて実行し直してください (例: `gh pr create --draft --title ...`)。draft 強制が不要ならこのプラグインを無効化してください。"
   }
 }'
