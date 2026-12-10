@@ -24,9 +24,9 @@ agent-discipline の hook は、配送済みマーカーを ``${TMPDIR:-/tmp}`` 
 
 新しく作るディレクトリは、実行ユーザーだけが読み書きできる権限 (700) にする。実行ユーザーが
 所有し、グループやその他のユーザーが書き込めるディレクトリ (旧版が umask のまま作ったもの) は、
-700 に絞り直してから使う。絞り直したときは、書き込めた間に他のユーザーが置いたかもしれない
-中身 (symlink と、実行ユーザーが所有していないエントリ) を消す。他のユーザーが所有するディレクトリは
-root 権限なしには作れないため、
+書き込めた間に他のユーザーが置いたかもしれない中身を信頼せず、ディレクトリごと退けて 700 で
+作り直してから使う (中にあった自分のマーカーも失うので、1 回多く配送されうる)。他のユーザーが
+所有するディレクトリは root 権限なしには作れないため、
 テストでは symlink のディレクトリで、信頼できないディレクトリを使わないことを確かめる。
 """
 
@@ -161,18 +161,25 @@ class StateDirTrustTest(unittest.TestCase):
         self.assertTrue((state_dir / f"delivered-auto-{SESSION_ID}").is_file())
         self.assertEqual("", self.auto_prompt())
 
-    def test_tightening_removes_symlinks_left_in_the_dir(self) -> None:
-        # 書き込めた間に置かれたリンクを辿って、実行ユーザーのファイルを書き換えないため。
+    def test_writable_dir_contents_are_not_kept(self) -> None:
+        # 書き込めた間に置かれたリンク (symlink や hardlink) を辿って、実行ユーザーの
+        # ファイルを書き換えないため、中身は 1 つも引き継がない。
         state_dir = self.tmpdir / STATE_DIR_NAME
         state_dir.mkdir()
         state_dir.chmod(0o777)
         victim = self.temp / "victim.txt"
         victim.write_text("keep\n", encoding="utf-8")
-        planted = state_dir / f"delivered-auto-{SESSION_ID}.tmp.planted"
-        planted.symlink_to(victim)
+        planted_symlink = state_dir / f"delivered-auto-{SESSION_ID}.tmp.planted"
+        planted_symlink.symlink_to(victim)
+        planted_hardlink = state_dir / "planted-hardlink"
+        os.link(victim, planted_hardlink)
         self.assertIn("additionalContext", self.auto_prompt())
-        self.assertFalse(planted.is_symlink())
+        self.assertFalse(planted_symlink.is_symlink())
+        self.assertFalse(planted_hardlink.exists())
         self.assertEqual("keep\n", victim.read_text(encoding="utf-8"))
+        self.assertEqual(
+            [f"delivered-auto-{SESSION_ID}"], sorted(e.name for e in state_dir.iterdir())
+        )
 
     def test_own_writable_state_dir_markers_are_removed_on_session_start(self) -> None:
         state_dir = self.tmpdir / STATE_DIR_NAME
