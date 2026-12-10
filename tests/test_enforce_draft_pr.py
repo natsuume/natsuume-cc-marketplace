@@ -97,6 +97,13 @@ BS = "\\"
 # draft 指定の無い invocation を deny するときの理由文に含まれる文字列。
 DRAFT_REQUIRED_MARKER = "--draft を付けて実行し直してください"
 
+# 明示的な非 draft の deny の理由文に含まれる文字列 (`--draft` への置き換えの案内)。
+NON_DRAFT_REPLACE_MARKER = "`--draft` に置き換えて"
+
+# 後続行の invocation。draft 指定の無い形と、draft 指定を付けた形。
+TRAILING_WITHOUT_DRAFT = ':; gh pr create --title "t2" --body "b2"'
+TRAILING_WITH_DRAFT = ':; gh pr create --draft --title "t2" --body "b2"'
+
 
 def run_hook(command: str, timeout: float = 30.0) -> tuple[int, str]:
     """enforce-draft-pr.sh を起動し (returncode, stdout) を返す。"""
@@ -129,6 +136,22 @@ class EnforceDraftPrTest(unittest.TestCase):
         returncode, stdout = run_hook(command)
         self.assertEqual(returncode, 0, stdout)
         self.assertEqual(stdout, "")
+
+    def assert_body_and_trailing_line_read_correctly(self, command: str) -> None:
+        """heredoc 本文の終わりと始まりの両方を正しく読めることを確認する。
+
+        command は、本文に draft 指定の無い invocation を含み、最後の行が
+        TRAILING_WITHOUT_DRAFT であること。そのままの command では、本文の終わりを
+        見逃す実装は後続行を本文に含めて不介入になるため、deny を期待して区別する。
+        後続行を draft 指定済みにした command では、本文に入らない実装や最初の
+        delimiter で本文を抜ける実装は本文の invocation を検出して deny するため、
+        不介入を期待して区別する。
+        """
+        self.assertIn(TRAILING_WITHOUT_DRAFT, command)
+        self.assert_draft_required(command)
+        self.assert_no_intervention(
+            command.replace(TRAILING_WITHOUT_DRAFT, TRAILING_WITH_DRAFT)
+        )
 
     def assert_denied(self, command: str) -> None:
         """明示的な非 draft または opaque fallback の理由で deny することを確認する。
@@ -501,7 +524,7 @@ class EnforceDraftPrTest(unittest.TestCase):
             + NL
             + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_draft_required(command)
+        self.assert_body_and_trailing_line_read_correctly(command)
 
     def test_h03b_double_quoted_delimiter(self) -> None:
         # 1 つ目の invocation は draft 指定済みで、後続行の invocation だけ draft 指定が
@@ -516,7 +539,7 @@ class EnforceDraftPrTest(unittest.TestCase):
             + NL
             + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_draft_required(command)
+        self.assert_body_and_trailing_line_read_correctly(command)
 
     def test_h03c_backslash_escaped_delimiter(self) -> None:
         # 1 つ目の invocation は draft 指定済みで、後続行の invocation だけ draft 指定が
@@ -531,7 +554,7 @@ class EnforceDraftPrTest(unittest.TestCase):
             + NL
             + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_draft_required(command)
+        self.assert_body_and_trailing_line_read_correctly(command)
 
     def test_h03d_space_separated_delimiter(self) -> None:
         # `<< EOF` を解析できない実装は opaque fallback で deny し、本文を誤読する実装は
@@ -563,7 +586,7 @@ class EnforceDraftPrTest(unittest.TestCase):
             + NL
             + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_draft_required(command)
+        self.assert_body_and_trailing_line_read_correctly(command)
 
     def test_h05_multiple_heredocs_same_line(self) -> None:
         # 1 つ目の invocation は draft 指定済みで、後続行の invocation だけ draft 指定が
@@ -584,7 +607,7 @@ class EnforceDraftPrTest(unittest.TestCase):
             + NL
             + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_draft_required(command)
+        self.assert_body_and_trailing_line_read_correctly(command)
 
     def test_h06_fd_numbered_heredoc(self) -> None:
         # 実在の invocation は draft 指定済み。本文を誤読する実装は本文の invocation に
@@ -793,7 +816,7 @@ class EnforceDraftPrTest(unittest.TestCase):
             + NL
             + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_draft_required(command)
+        self.assert_body_and_trailing_line_read_correctly(command)
 
     def test_h18_delimiter_with_digit_and_underscore(self) -> None:
         # 契約の文字クラスは [A-Za-z0-9_-]+ で先頭位置の制限は無い。先頭を英字や識別子
@@ -1067,7 +1090,7 @@ class EnforceDraftPrTest(unittest.TestCase):
             + NL
             + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_draft_required(command)
+        self.assert_body_and_trailing_line_read_correctly(command)
 
     # ------------------------------------------------------------------
     # グループ L: 行継続と論理 token 値
@@ -1270,6 +1293,15 @@ class EnforceDraftPrTest(unittest.TestCase):
         for command in commands:
             with self.subTest(command=command):
                 self.assert_no_intervention(command)
+
+    def test_t04_explicit_non_draft_reason_suggests_replacing_with_draft(self) -> None:
+        # `--draft=false` を外すよう案内すると、案内どおりに外したコマンドは draft 指定が
+        # 無いため再び deny される。`--draft` への置き換えを案内する。
+        returncode, stdout = run_hook('gh pr create --draft=false --title "t" --body "b"')
+        self.assertEqual(returncode, 0, stdout)
+        reason = json.loads(stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn(NON_DRAFT_REPLACE_MARKER, reason)
+        self.assert_no_intervention('gh pr create --draft --title "t" --body "b"')
 
     def test_t03_explicit_non_draft_keeps_its_deny_reason(self) -> None:
         # 明示的な非 draft は、draft 付け直しの案内ではなく従来の理由で deny する。

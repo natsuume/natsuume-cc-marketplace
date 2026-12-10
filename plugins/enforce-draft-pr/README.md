@@ -58,7 +58,7 @@ claude plugin install enforce-draft-pr@natsuume-plugins
 - top-level コメント (`# ...`) は保持したまま、同一行 (末尾コメント) や先行コメント行の後の本物の `gh pr create` も判定します。引用符内の `#` (`--body "fix #123"`) はコメント扱いしません。
 - 行継続 (`\<改行>`) はトークン間 (`gh pr \<改行>create`) では正しく処理しますが、キーワードの途中 (`cre\<改行>ate` 等) に挟む難読化は粗フィルタを抜けて検出しません (sibling の git-guardrails と同じ coarse-filter 方針。意図的難読化による bypass は cooperative 利用前提で対象外)。
 - 変数展開 (`$X` / `${X}`) とコマンド置換は評価しません。展開した結果が `--draft=false` になる引数のように、実行時に draft 指定を打ち消す形は検出できません (行継続を使った難読化と同じく、対象外としています)。
-- draft 指定として認識するのは、`--draft` / `--draft=true` / `-d` を 1 つの引数として書いた形だけです。短縮フラグをまとめた形 (`-fd` など) は draft 指定と認識しないため、gh では draft の PR になる指定でも deny します。PR を作らないヘルプ表示 (`gh pr create --help` / `-h`) も、draft 指定が無ければ deny します。どちらも `--draft` を付けて実行し直せば通ります。
+- 短縮フラグをまとめた形 (`-fd` など) は draft 指定と認識しないため、gh では draft の PR になる指定でも deny します。PR を作らないヘルプ表示 (`gh pr create --help` / `-h`) も、draft 指定が無ければ deny します。どちらも `--draft` を付けて実行し直せば通ります。
 - `gh pr create` の代わりに `gh api` で直接 PR を作成するケースでは介入できません。
 - 算術式 `$((x << 1))` / `((x << 1))` 内のビットシフト `<<` は heredoc と誤認しません (深度追跡で式全体をスキップ)。
 - 一度作成された draft PR を ready 化するのはユーザーまたは Claude が `gh pr ready <PR>` を明示実行する必要があります (本プラグインは作成時のみ介入)。

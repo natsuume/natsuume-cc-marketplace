@@ -64,7 +64,7 @@ GitHub Flow に準拠した Git ワークフローを **構造強制** するプ
 |---------|---------|------|
 | rebase-workflow | `/rebase-workflow` | rebase を用いてリモートのデフォルトブランチの変更を作業ブランチに取り込む |
 
-> `gh pr create` への `--draft` 自動付与は、責務分離のため [enforce-draft-pr](#enforce-draft-pr) プラグインが提供します。draft 強制を使いたい場合はそちらを別途インストールしてください。
+> draft PR の強制 (`--draft` の無い `gh pr create` の deny) は、責務分離のため [enforce-draft-pr](#enforce-draft-pr) プラグインが提供します。draft 強制を使いたい場合はそちらを別途インストールしてください。
 
 ### キーワード
 
