@@ -1057,7 +1057,7 @@ if [ "$DENY_NON_DRAFT" -eq 1 ]; then
     "hookSpecificOutput": {
       "hookEventName": "PreToolUse",
       "permissionDecision": "deny",
-      "permissionDecisionReason": "enforce-draft-pr: `--draft=false` のように非 draft を明示する PR 作成、または未対応の heredoc delimiter 構文のため draft 指定を解析できないコマンドはこのプラグインの方針 (PR は必ず draft で起こす) で許可していません。`--draft=false` を外して draft PR を作成するか、heredoc の delimiter を単純な形 (`<<EOF` / `<<'"'"'EOF'"'"'` 等) に書き直すか、draft 強制が不要ならこのプラグインを無効化してください。"
+      "permissionDecisionReason": "enforce-draft-pr: `--draft=false` のように非 draft を明示する PR 作成、または未対応の heredoc delimiter 構文のため draft 指定を解析できないコマンドはこのプラグインの方針 (PR は必ず draft で起こす) で許可していません。`--draft=false` を `--draft` に置き換えて draft PR を作成するか、heredoc の delimiter を単純な形 (`<<EOF` / `<<'"'"'EOF'"'"'` 等) に書き直すか、draft 強制が不要ならこのプラグインを無効化してください。"
     }
   }'
   exit 0
