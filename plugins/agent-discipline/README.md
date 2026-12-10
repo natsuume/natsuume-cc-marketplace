@@ -61,7 +61,7 @@ claude plugin install agent-discipline@natsuume-plugins
 - 常時ルールの part 1/3 (`always-1.md`) を、配送メモと組み合わせて `additionalContext` として注入する。組み立て順は、自己修復指示 (persisted-output として退避された場合に退避ファイルを Read で全文読了させる 1 文、スクリプト内定数 `SELF_HEAL`) + 空行 + `delivery-note.md` + 改行 + 実行時に解決した prompts ディレクトリの絶対パス 1 行 (`(参照パス) <prompts dir>`) + 空行 + `always-1.md`
 - 注入内容はメインセッションのモデルに依らず同一である。stdin (hook input JSON) から読むのは `hook_event_name` と `session_id` のみで、`.model` と `transcript_path` は読まない
 - 残りの part (`always-2.md` / `always-3.md`) は本スクリプトの責務外で、UserPromptSubmit の `inject-rules-part.sh` が個別要素として配送する
-- **配送済みマーカーのリセット**: `session_id` が非空なら、UserPromptSubmit 側の配送済みマーカー (`${TMPDIR:-/tmp}/agent-discipline-state/` 配下の `delivered-rules-2-<sid>` / `delivered-rules-3-<sid>`) を SessionStart のたびに無条件で削除する (`resume` / `clear` / `compact` でも全要素を再配送するため)
+- **配送済みマーカーのリセット**: `session_id` が非空なら、UserPromptSubmit 側の配送済みマーカー (`${TMPDIR:-/tmp}/agent-discipline-state/` 配下の `delivered-rules-2-<sid>` / `delivered-rules-3-<sid>`) を SessionStart のたびに削除する (`resume` / `clear` / `compact` でも全要素を再配送するため)。ディレクトリが実行ユーザーだけのものでないときは削除しない (制約の節を参照)
 - **8K ガード**: additionalContext を組み立てた後の全文文字数を計測し、8,000 字を超える場合は (i) 実パス行を落として再計測 → (ii) それでも超える場合は delivery-note 全体を落として再計測、の順で段階的に縮退する。自己修復指示とルール本文 (`always-1.md`) はいかなる場合も落とさない。文字数は bash 組み込みの `${#変数}` で数えるため hook を実行する環境の locale に従い、UTF-8 locale では文字数、C / POSIX 等の単一バイト locale ではバイト数になる (単一バイト locale では、日本語の payload がバイト数で 8,000 を超えると縮退が発動する)。`wc -m` 等の外部コマンドは locale の扱いが実装 (GNU / BSD / uutils coreutils) によって異なるため使わない
 - `SessionStart` は `startup` 以外に `resume` / `clear` / `compact` でも発火するため同一セッション内で複数回呼ばれる可能性があるが、注入内容は static なので重複しても害は無い (毎回コンテキストトークンを再消費する点に留意)
 - 入力 JSON から `hook_event_name` を読み取り `hookSpecificOutput.hookEventName` に同じ値を設定 (誤った既定値で別 event の文脈に誘導しないため)
@@ -92,7 +92,7 @@ claude plugin install agent-discipline@natsuume-plugins
 - `SessionStart` では `hooks/prompts/temporary/*.md` の非空ファイルをファイル名の辞書順 (`LC_ALL=C`) で連結し、1 つの `additionalContext` として全件配送する。同時にファイル名の POSIX `cksum` (CRC + byte length) を session ごとの配送済み集合 `${TMPDIR:-/tmp}/agent-discipline-state/delivered-temporary-<session_id>` へ atomic に記録する
 - `UserPromptSubmit` では配送済み集合に無い非空 md だけを同じ順序で連結し、追加後の最初のプロンプト処理時に one-shot 配送する。配送済み集合は本文 hash ではなくファイル名単位なので、temporary rule の lifecycle はファイル追加・削除で管理する
 - SessionStart の全件配送は resume / clear / compact を含めて維持し、その時点の存在ファイルで配送済み集合を置き換える。temporary directory が空なら空集合を記録するため、その後に同名ファイルが追加されても次の UserPromptSubmit で配送できる
-- `agent_id` 付き UserPromptSubmit は subagent 経路として無音終了し、配送済み集合も変更しない。`jq` 不在 / 不正 JSON / session_id 不正 / state directory または atomic marker 書込失敗 / 全件配送済み / directory が空の場合も無音 `exit 0` する
+- `agent_id` 付き UserPromptSubmit は subagent 経路として無音終了し、配送済み集合も変更しない。`jq` 不在 / 不正 JSON / session_id 不正 / state directory または atomic marker 書込失敗 / 全件配送済み / directory が空の場合も無音 `exit 0` する。ただし SessionStart で state directory を使えないとき (作れない、または実行ユーザーだけのものでない) は、marker 無しで全件配送する
 - SessionStart input に session_id が無い異常系では、marker 無しで全件配送する。正常系では出力 JSON を先に生成し、marker 更新に成功した後だけ stdout へ出す
 
 撤去手順: Claude Code 側で AskUserQuestion preview のスクロール問題 (一定行数を超える preview が「hidden XX lines」で隠され、ユーザが全文を確認できない) が修正されたら、`hooks/prompts/temporary/` 配下の md を削除するだけで注入が消えます (スクリプトと hooks.json entry は残っても no-op)。修正されたことは、長い preview を付けた AskUserQuestion を表示し、隠れた部分をスクロールで全文確認できることで確かめます。完全撤去する場合のみ entry・スクリプト・temporary ディレクトリも削除します。いずれの場合も version bump が必要です。
@@ -106,7 +106,7 @@ claude plugin install agent-discipline@natsuume-plugins
 **動作**:
 
 - 常時ルールの part 2/3 または part 3/3 (`always-2.md` / `always-3.md`) の本文そのものを、at-most-once で個別要素の `additionalContext` として配送する。注入内容はメインセッションのモデルに依らず同一である
-- マーカー `${TMPDIR:-/tmp}/agent-discipline-state/delivered-rules-<n>-<session_id>` が存在すれば即 `exit 0` (毎プロンプトのオーバーヘッドをファイル存在チェックのみに抑える)
+- マーカー `${TMPDIR:-/tmp}/agent-discipline-state/delivered-rules-<n>-<session_id>` が存在すれば即 `exit 0` (毎プロンプトのオーバーヘッドを、ディレクトリの確認 (`ls` 1 回) とファイル存在チェックに抑える)
 - part 3 の配送時だけ、本文の `{{CLAIM_ISSUE_SCRIPT_PATH}}` を `skills/issue-start/scripts/claim-issue.sh` の正規化した絶対パス (`..` を含まない) に置き換える。スクリプトが無い場合は、プレースホルダを含む行全体を「claim 用のスクリプトが見つからないため、issue への着手をせずユーザーに報告する。」に置き換え、part 3 の他の rule はそのまま配送する。パスに awk・正規表現のメタ文字が含まれてもそのまま埋め込み、プレースホルダを囲む single quote に合わせてパスの `'` は `'\''` に置き換える
 - マーカー不在時は `always-<n>.md` を注入し、出力 JSON の生成に成功した後でマーカーを書く (先にマーカーを書くと、本文読取失敗時に当該要素が session 中永久欠落する)。マーカーの書込は同一ディレクトリ内 temp file → `mv` の atomic 書込にする
 - `jq` 不在 / 不正 JSON 入力 / `hook_event_name` か `session_id` が空の場合は無音 `exit 0`。`always-<n>.md` が読めない・空の場合と、part 3 のプレースホルダの置き換えが失敗した場合も無音 `exit 0` でマーカーは書かない (次プロンプトで再試行)
@@ -414,11 +414,12 @@ agent-discipline/
 - **pin 更新後の実機確認**: 存在しないモデル名を pin しても hook はエラーにならないため、 pin を更新したら、 4 本の hook (`gh issue create` / `gh issue edit` / `gh pr create` / `gh pr edit`) それぞれについて、 禁止表現を含む本文で block されることと、 問題の無い本文で通過することを実機で確認する。 GitHub に投稿しないよう、 リポジトリ外の使い捨てディレクトリの `.claude/settings.json` に hooks.json と同じ hook を置き、 PATH の先頭に何もしない偽の `gh` を置いたうえで、 そのディレクトリで `claude -p` に各 command を実行させて hook の判定を見る
 - **check-uncommitted の発火タイミング制約**: 最初のプロンプト時点で worktree が clean だと、 同 session 中に後から発生した未コミット変更は検知しない (上記参照)
 - **配送済みマーカーは OS の tmp cleanup による自然消去のみ**: `${TMPDIR:-/tmp}/agent-discipline-state/` 配下の配送済みマーカーに明示的な保持期間 (retention) 処理は無く、`check-uncommitted-on-session-start.sh` が使う `agent-discipline-markers/` とは別 namespace を使う
-- **マーカーは実行ユーザーだけのディレクトリにだけ置く**: `agent-discipline-state/` と `agent-discipline-markers/` は、symlink でなく、実行ユーザーが所有し、グループとその他のユーザーが書き込めない場合にだけマーカーに使う (`hooks/scripts/lib/state-dir.sh`)。`/tmp` を他のユーザーと共有するホストで、他のユーザーが先に作ったディレクトリを使うと、マーカーを置かれて配送を止められたり、リンクを辿ってファイルを書き換えられたりするため。新しく作るときは 700 で作る。実行ユーザーが所有していてグループやその他のユーザーが書き込めるディレクトリは、旧版が umask のまま作ったものでありうるため、700 に絞り直してから使う。絞り直したときは、書き込めた間に他のユーザーが置いたかもしれない symlink と、実行ユーザーが所有していないエントリを消す。条件を満たさないときは、スクリプトごとに次のように振る舞う
+- **マーカーは実行ユーザーだけのディレクトリにだけ置く**: `agent-discipline-state/` と `agent-discipline-markers/` は、symlink でなく、実行ユーザーが所有し、グループとその他のユーザーが書き込めない場合にだけマーカーに使う (`hooks/scripts/lib/state-dir.sh`)。`/tmp` を他のユーザーと共有するホストで、他のユーザーが先に作ったディレクトリを使うと、マーカーを置かれて配送を止められたり、リンクを辿ってファイルを書き換えられたりするため。新しく作るときは 700 で作る。実行ユーザーが所有していてグループやその他のユーザーが書き込めるディレクトリは、旧版が umask のまま作ったものでありうる。書き込めた間に他のユーザーが置いたかもしれない中身は信頼せず、ディレクトリごと退けて 700 で作り直してから使う (中にあった自分のマーカーも失い、並行に走る hook の間でも消し合うため、アップグレード直後の数プロンプトは多く配送されうる)。条件を満たさないときは、スクリプトごとに次のように振る舞う
   - `auto-mode.md` と part 2/3: マーカーを使わず毎回配送する
   - 暫定ルール: SessionStart でだけ配送する
   - 未コミット変更の警告: 出さない
   - SessionStart でのマーカーの削除: しない
+- **一時ディレクトリの前提**: 実行ユーザーのディレクトリを他のユーザーに差し替えられないのは、`TMPDIR` (既定は `/tmp`) が sticky bit を持つか、他のユーザーが書き込めない場合に限る。sticky bit の無い共有ディレクトリを `TMPDIR` にした環境は対象外とする。また、所有者・グループ・その他に同じ権限を表示するファイルシステム (メタデータ無しでマウントした WSL の drvfs など) に `TMPDIR` を置くと、書き込めるディレクトリはグループやその他のユーザーも書き込めるように見えるため、マーカーを使えない (毎回作り直したうえで、上記の「条件を満たさないとき」の挙動になる)
 - **compact 直後のギャップ**: `SessionStart(source=compact)` 後、次のユーザプロンプトまでは part 1 要素 (delivery-note + `always-1.md`) のみが再注入され、残りの要素 (part 2/3・part 3/3) は再配送されない (`UserPromptSubmit` はユーザプロンプトでしか発火しないため)。compact 後に agentic loop が自動継続する経路では、この間の推論は part 1 の delivery-note (自己修復指示) と compact summary 内の痕跡に依存する。常時ルール全文を単一要素に連結する構成でも同経路では persisted-output (2KB プレビュー) しか届かないため、分割配送による劣化ではない
 - **exactly-once は保証しない**: hook 出力に配送 ACK が無いため、マーカー書込後に配送が失われた場合の再送はできない (SessionStart での全マーカーリセットが回復手段)。逆に TMPDIR 掃除等でマーカーが消えた場合は再配送される (重複は無害)
 
