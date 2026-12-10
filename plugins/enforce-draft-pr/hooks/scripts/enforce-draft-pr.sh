@@ -1,6 +1,18 @@
 #!/bin/bash
 # enforce-draft-pr.sh
-# `gh pr create` に `--draft` を自動付与する PreToolUse フック。
+# draft 指定の無い `gh pr create` を deny し、`--draft` を付けて実行し直すよう案内する
+# PreToolUse フック。
+#
+# ## 書き換えずに deny する理由 (#567)
+#
+# #567 より前は `create` の直後に ` --draft` を挿入し、 書き換えたコマンドに
+# `permissionDecision: "allow"` を付けて返していた。 allow は Claude Code の許可確認を
+# 省くため、 同じコマンドに連結した処理 (`&& rm ...` やコマンド置換など) まで確認なしに
+# 実行されうる。 このスキャナは bash の文法をすべては再現できず、 解釈が bash とずれた箇所が
+# そのまま許可のすり抜けになる。 そこで hook は allow もコマンドの書き換えも返さず、 draft
+# 指定の無い invocation を見つけたら deny して付け直しを案内する。 実行するコマンドの許可は
+# Claude Code の通常の許可フローに任せるので、 スキャナの誤りは draft 指定の見逃しか誤った
+# deny にとどまる。
 #
 # ## 設計
 #
@@ -14,9 +26,8 @@
 #     `GH_TOKEN=x gh pr create` (env prefix) / 行継続・チェーンを検出できない
 #
 # 本実装はコマンド全体を **1 回のクォート対応スキャン** でトークン化し、 各 top-level
-# コマンドの先頭が `[env]* gh [global-flags]* pr create` のときだけ、 `create` トークンの
-# 末尾オフセット直後に ` --draft` を挿入する。 挿入以外の文字 (引数 / body / 空白 / タブ /
-# 改行 / 区切り / コメント / heredoc 本文) は **1 バイトも変更しない** (offset insert)。
+# コマンドの先頭が `[env]* gh [global-flags]* pr create` のときだけ、 その invocation の
+# draft 指定を判定する。
 #
 # ## トークン構築 (index ベース、O(n) 保証)
 #
@@ -31,11 +42,12 @@
 # `printf -v` で 1 回だけ連結する (=「行継続を含むトークンだけ」 O(区間数) の追加コストを
 # 払い、増加中の文字列への反復 append は行わない設計)。
 #
-# ## なぜ 1 回スキャンか (コマンド / PR body を壊さないため)
+# ## なぜ 1 回スキャンか (本文中の文字列を invocation と誤認しないため)
 #
-# `--draft` 挿入のためコマンドを書き換える hook なので、 検出が **クォート非対応** だと
-# `--body "...gh pr create..."` のように本文内に "gh pr create" を含むケースで本文側に
-# 誤挿入し PR 本文を破壊する。 クォート対応スキャンでは quoted な `--body "..."` は
+# 検出が **クォート非対応** だと、 `--body "...gh pr create..."` のように本文内に
+# "gh pr create" を含むケースで本文側を invocation と誤認する (#567 より前の書き換え方式
+# では、 本文側に ` --draft` を誤挿入して PR 本文を破壊した)。 クォート対応スキャンでは
+# quoted な `--body "..."` は
 # **不透明な単一トークン** になるため、 本文内の "pr create" / 改行 / 区切り文字 / `#` は
 # invocation 検出に一切影響しない。 heredoc 本文も同様に不透明データとして扱う (後述)。
 # また segment 分割を中間文字列プロトコルに頼らず offset で直接扱うため、 本文行が偶然
@@ -74,7 +86,7 @@
 #
 # `$(...)` command substitution / legacy backtick / subshell `(...)` 内部は不介入と
 # する。paren depth を追跡し、scope 内の空白 / separator で token や command-start
-# を分割しない。これは内部 invocation への誤挿入を防ぐだけでなく、
+# を分割しない。これは内部 invocation の誤検出を防ぐだけでなく、
 # parameter expansion / 算術展開 / process substitution も独立した quote・comment・
 # heredoc 境界で消費する。`TOKEN=$(...) gh pr create ...` の assignment を
 # 1 token のまま保ち、後続の
@@ -96,19 +108,18 @@
 # で bypass できるため、 解析できない領域が生じた時点で fail-closed に倒す。 冒頭の粗
 # フィルタ (`*gh*pr*create*`) を通過した入力のみがこのスキャナに到達するため、
 # `gh pr create` 風の文字列を全く含まない無関係コマンドがこの deny に到達することはない。
-# fallback より前に separator (`;`/`&&`/`||`/`|`/`&`) で完結した invocation があっても、
-# deny が全体に優先するため ` --draft` 挿入は行わない (旧契約の 「完結済み invocation
-# への挿入は有効」 は廃止)。
+# fallback より前に separator (`;`/`&&`/`||`/`|`/`&`) で完結した invocation に draft 指定が
+# 無くても、 opaque fallback の deny (理由文も fallback のもの) が全体に優先する。
 #
 # ## 行継続のスキャナ内処理
 #
-# 解析前の一括 `normalize_line_continuations` 呼び出しは行わない (原文保持を offset
-# insert のみで保証するため)。 quote 外 および double quote 内の `\<LF>` は行継続として
+# 解析前の一括 `normalize_line_continuations` 呼び出しは行わない (#567 より前は、 書き換え
+# 後のコマンドの原文保持を offset insert だけで保証するためだった)。 quote 外 および double
+# quote 内の `\<LF>` は行継続として
 # 扱う (トークンを連結し、 行境界にしない = command-start / 物理行フラグを立てない)。
 # single quote 内 および quoted heredoc 本文内の `\<LF>` は literal データとして扱う
-# (delimiter 行継続判定を除く)。 出力コマンド文字列は原文保持 (挿入のみ) であり、
-# 行継続の除去は **トークンの論理値** (フラグ名・`--draft=` 値の判定に使う) にのみ適用
-# される。
+# (delimiter 行継続判定を除く)。 行継続の除去は **トークンの論理値** (フラグ名・
+# `--draft=` 値の判定に使う) にのみ適用される。
 #
 # ## --draft=false (明示的 非 draft) の扱い
 #
@@ -116,42 +127,6 @@
 # `--draft=false` (cobra falsy: false/False/FALSE/0/f/F) のように **明示的に非 draft** を
 # 指定した PR 作成は、 本プラグインの enforce 方針 (README:「PR は必ず draft で起こす」) に
 # 反するため **deny (ブロック)** する。 non-draft を作りたい場合はプラグインを無効化する運用。
-#
-# ## 単独形式 (#567)
-#
-# 書き換えには `permissionDecision: "allow"` を返す。allow は permission prompt を飛ばし、
-# `updatedInput` はコマンド全体を置き換えるため、allow を返すコマンドに他の処理が含まれると、
-# その処理も許可の確認なしに実行される。そこで ` --draft` の挿入が要る invocation (対象
-# invocation) を含むコマンドは、次をすべて満たす「単独形式」のときだけ allow を返し、1 つでも
-# 満たさなければ deny する (理由文 NOT_STANDALONE_REASON で単独での実行を案内する)。
-#
-# - top-level のコマンドは対象 invocation の 1 つだけ。先頭に `cd <dir> &&` を 1 つ置いてよい
-#   (`cd` はリテラル、`<dir>` は 1 語でコマンド置換を含まず、redirect と heredoc を付けない)。
-#   改行で始まる行は、先頭が redirect でもコマンドとして数える。コメントは数えない。区切り
-#   演算子は `cd <dir> &&` の `&&` だけ (末尾の `;` / `&` も含めない)
-# - コマンド語はリテラルの `gh`。env prefix は gh 関連の変数 (`GH_TOKEN` / `GITHUB_TOKEN` /
-#   `GH_HOST` / `GH_REPO` / `GH_ENTERPRISE_TOKEN` / `GITHUB_ENTERPRISE_TOKEN`) だけで、値は
-#   展開を含まない
-# - コマンド置換 (`$(...)` / バッククォート) を含まない (コマンド置換の中の heredoc の終端は
-#   shell によって異なり、bash は `EOF)` のような行でも置換を閉じるため、cat に heredoc を
-#   渡すだけの形も含めない)
-# - 展開は `$NAME` と `${NAME}` だけ。演算子・変換付きのパラメータ展開、算術展開
-#   (`$((...))` / `$[...]`)、算術コマンド、ANSI-C quoting (`$'...'`) を含まない (値の
-#   再評価や、scanner が bash と同じに解釈できない quote でコマンドを実行しうるため)。
-#   `$` の直後に backslash を置いた形も含めない (bash は行継続を取り除いてから `$(` などを
-#   判別するが、scanner は `$` の次の 1 文字で判別するため)
-# - プロセス置換 (`<(...)` / `>(...)`) とサブシェル (`( ... )`) を含まない
-# - リダイレクトは fd の複製 (`N>&M` / `>&M` / `N<&M`、M は数字)、`/dev/null` への出力
-#   (`>` / `>>` / `&>` / `&>>` / `>&`)、対象 invocation に付けた quote 付き delimiter の
-#   heredoc だけ。quote の無い delimiter の heredoc・here-string・ファイルへの入出力は含めない
-#
-# 挿入が不要なコマンド (draft 指定済み) は allow を返さないので、連結形式でも従来どおり
-# 不介入にする。明示的な非 draft (`--draft=false` 等) と opaque fallback の deny は、単独形式の
-# 判定より優先する。
-#
-# 走査中の記録: 置換・サブシェル・リダイレクト・heredoc・区切り演算子を走査の途中で
-# 記録し (どれも上記の判定に必要な情報)、走査の後に単独形式かを判定して RW_STANDALONE に
-# 書く (1 = 単独形式、0 = それ以外)。
 #
 # ## limitations (cooperative 利用前提・README にも明記)
 #
@@ -195,21 +170,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/cmd-parser.sh
 source "$SCRIPT_DIR/lib/cmd-parser.sh"
 
-# コマンド全体を quote 対応で 1 回スキャンし、 本物の `gh ... pr create` の create 直後に
-# ` --draft` を挿入する。 結果は RW_OUT に、 変更があれば RW_CHANGED=1 を設定する。
-# 単独形式 (冒頭コメント「単独形式 (#567)」) なら RW_STANDALONE=1 を設定する。
-RW_OUT="$COMMAND"
-RW_CHANGED=0
-RW_DENY=0
-RW_STANDALONE=0
+# コマンド全体を quote 対応で 1 回スキャンし、 本物の `gh ... pr create` の draft 指定を
+# 判定する。 draft 指定の無い invocation があれば MISSING_DRAFT=1 を、 明示的な非 draft
+# 指定か opaque fallback があれば DENY_NON_DRAFT=1 を設定する。
+MISSING_DRAFT=0
+DENY_NON_DRAFT=0
 
-# 挿入が要るコマンドが単独形式でないときの deny の理由文。
-NOT_STANDALONE_REASON="enforce-draft-pr: このコマンドは、--draft を付けて自動で許可できる単独の gh pr create ではないため、許可していません (書き換えたコマンドを自動で許可すると、連結したコマンドやコマンド置換も確認なしに実行されるため)。gh pr create を他のコマンドと連結せず、単独で実行してください (先頭の \`cd <dir> &&\` は使えます)。本文は \`--body-file <パス>\` (推奨)、\`--body\` の文字列、\`--body-file - <<'EOF'\` のいずれかで渡せます (コマンド置換は使えません)。リダイレクトは \`2>&1\` のような fd の複製と \`/dev/null\` への出力だけ使えます。draft の強制が不要ならこのプラグインを無効化してください。"
-
-# _flush_token: analyze_and_rewrite のトークン走査ループから呼ばれる内部ヘルパー。
-# bash の関数呼び出しは動的スコープなので、 呼び出し元 (analyze_and_rewrite) が
-# local 宣言した cmd/i/tbeg/FRAG/started/tcs/tnl/trd/trt/trop/TVAL/TEND/TSTART/TNL/
-# TREDIR/TRTGT/TROP を、 本関数が
+# _flush_token: analyze_invocations のトークン走査ループから呼ばれる内部ヘルパー。
+# bash の関数呼び出しは動的スコープなので、 呼び出し元 (analyze_invocations) が
+# local 宣言した cmd/i/tbeg/FRAG/started/tcs/tnl/trd/TVAL/TEND/TSTART/TNL/TREDIR
+# を、 本関数が
 # 同名の local を宣言せずに直接読み書きする。 進行中のトークンが無ければ何もしない。
 _flush_token() {
   [ "$started" -eq 1 ] || return 0
@@ -225,23 +195,17 @@ _flush_token() {
   TSTART+=("$tcs")
   TNL+=("$tnl")
   TREDIR+=("$trd")
-  TRTGT+=("$trt")
-  TROP+=("$trop")
   started=0
   FRAG=()
 }
 
 # _begin_token: token metadata を初期化する。redirect target は argv から除かれるため
 # TREDIR=1 とし、先頭 redirect の target では command-start の pend を後続 word へ残す。
-# redirect target には TRTGT=1 と演算子 (TROP) を記録する (単独形式の判定に使う。IO number
-# は _mark_io_number が TREDIR=1 にするが、target ではないので TRTGT=0 のまま)。
 _begin_token() {
   tbeg=$i
   tnl=$nl
   nl=0
   trd=$redir_next
-  trt=$redir_next
-  if [ "$trt" -eq 1 ]; then trop=$redir_op; else trop=""; fi
   redir_next=0
   if [ "$trd" -eq 1 ]; then
     tcs=0
@@ -257,8 +221,6 @@ _begin_token() {
 # newline だけを escape pair として消費し、escaped backtick を閉じと誤認しない。
 _consume_backtick_substitution() {
   local bt_c bt_nc
-  # バッククォートのコマンド置換は単独形式に含めない (どの文脈に現れても)。
-  UNSAFE=1
   i=$((i+1))
   while [ "$i" -lt "$n" ]; do
     bt_c="${cmd:$i:1}"
@@ -280,22 +242,15 @@ _consume_backtick_substitution() {
 # 尊重しつつ対応する `}` まで 1 token 内で消費する。
 _consume_parameter_expansion() {
   local pe_depth=1 pe_sq=0 pe_dq=0 pe_c pe_nc
-  # 単独形式に含めるのは演算子も変換も持たない `${NAME}` だけ (`${x@P}` は値をプロンプト
-  # 文字列として評価し、`${x:=...}` は代入した値を後の算術展開に評価させうるため)。
-  local pe_start=$i
   i=$((i+2))
   while [ "$i" -lt "$n" ] && [ "$pe_depth" -gt 0 ]; do
     pe_c="${cmd:$i:1}"
     if [ "$pe_sq" -eq 1 ]; then
-      # 外側が double quote のとき bash は内側の single quote を quote として扱わず、
-      # 中の置換を実行する。quote 区間の `$` と backtick は単独形式に含めない。
-      case "$pe_c" in '$'|'`') UNSAFE=1 ;; esac
       [ "$pe_c" = "'" ] && pe_sq=0
       i=$((i+1))
       continue
     fi
     if [ "$pe_dq" -eq 1 ]; then
-      case "$pe_c" in '$'|'`') UNSAFE=1 ;; esac
       if [ "$pe_c" = "\\" ]; then
         pe_nc="${cmd:$((i+1)):1}"
         case "$pe_nc" in
@@ -325,7 +280,6 @@ _consume_parameter_expansion() {
             _consume_process_substitution
           fi
         else
-          if [ "${cmd:$((i+1)):1}" = "'" ]; then UNSAFE=1; fi
           i=$((i+1))
         fi
         ;;
@@ -333,9 +287,6 @@ _consume_parameter_expansion() {
       *) i=$((i+1)) ;;
     esac
   done
-  if ! [[ "${cmd:$pe_start:$((i - pe_start))}" =~ ^\$\{[A-Za-z_][A-Za-z0-9_]*\}$ ]]; then
-    UNSAFE=1
-  fi
 }
 
 # `$((...))` / `((...))` を対応する `))` まで消費する。呼び出し元は
@@ -343,21 +294,15 @@ _consume_parameter_expansion() {
 # heredoc として解釈しない。
 _consume_arithmetic_scope() {
   local ar_prefix=$1 ar_depth=2 ar_sq=0 ar_dq=0 ar_c ar_nc
-  # 算術式は変数の値を式として再帰的に評価し、中身が算術式として閉じなければ bash は
-  # `$((` をコマンド置換として解釈し直す。どちらもコマンドを実行しうるため、算術展開と
-  # 算術コマンドは単独形式に含めない。
-  UNSAFE=1
   i=$((i+ar_prefix))
   while [ "$i" -lt "$n" ] && [ "$ar_depth" -gt 0 ]; do
     ar_c="${cmd:$i:1}"
     if [ "$ar_sq" -eq 1 ]; then
-      case "$ar_c" in '$'|'`') UNSAFE=1 ;; esac
       [ "$ar_c" = "'" ] && ar_sq=0
       i=$((i+1))
       continue
     fi
     if [ "$ar_dq" -eq 1 ]; then
-      case "$ar_c" in '$'|'`') UNSAFE=1 ;; esac
       if [ "$ar_c" = "\\" ]; then
         ar_nc="${cmd:$((i+1)):1}"
         case "$ar_nc" in
@@ -386,7 +331,6 @@ _consume_arithmetic_scope() {
             _consume_process_substitution
           fi
         else
-          if [ "${cmd:$((i+1)):1}" = "'" ]; then UNSAFE=1; fi
           i=$((i+1))
         fi
         ;;
@@ -419,8 +363,6 @@ _consume_process_substitution() {
   local ps_prefix=${1:-2}
   local depth=1 ps_sq=0 ps_dq=0 ps_word_start=1 ps_c ps_nc
   local -a PS_HD_DELIMS=() PS_HD_STRIPS=() PS_HD_QUOTED=()
-  # コマンド置換 (`$(`)・サブシェル (`(`)・プロセス置換 (`<(` / `>(`) は単独形式に含めない。
-  UNSAFE=1
   i=$((i+ps_prefix))
   while [ "$i" -lt "$n" ] && [ "$depth" -gt 0 ]; do
     ps_c="${cmd:$i:1}"
@@ -655,85 +597,7 @@ _scan_heredoc_body() {
   if [ "$HB_CONSUMED" -gt "$tail_len" ]; then HB_CONSUMED=$tail_len; fi
 }
 
-# _judge_standalone: analyze_and_rewrite の走査結果 (TVAL / TSTART / TNL / TREDIR / TRTGT /
-# TROP / SEPS / UNSAFE) から単独形式かを判定し、RW_STANDALONE に 1 / 0 を書く
-# (冒頭コメント「単独形式 (#567)」)。呼び出し元の local を動的スコープで読む。
-_judge_standalone() {
-  RW_STANDALONE=0
-  [ "$UNSAFE" -eq 0 ] || return 0
-
-  local js_t js_n=${#TVAL[@]} js_v js_op
-  local -a js_starts=()
-  for ((js_t = 0; js_t < js_n; js_t++)); do
-    # 改行で始まる行もコマンドとして数える (行頭が redirect / IO number でも数える)。
-    # コメントはトークンにならない。
-    if [ "${TNL[$js_t]}" -eq 1 ] \
-      || { [ "${TSTART[$js_t]}" -eq 1 ] && [ "${TREDIR[$js_t]}" -eq 0 ]; }; then
-      js_starts+=("$js_t")
-    fi
-    if [ "${TRTGT[$js_t]}" -eq 1 ]; then
-      # リダイレクトは fd の複製と /dev/null への出力だけ。
-      js_v="$(unquote_token "${TVAL[$js_t]}")"
-      js_op="${TROP[$js_t]}"
-      case "$js_op" in
-        '>&')
-          [[ "$js_v" =~ ^[0-9]+$ ]] || [ "$js_v" = "/dev/null" ] || return 0
-          ;;
-        '<&')
-          [[ "$js_v" =~ ^[0-9]+$ ]] || return 0
-          ;;
-        '>'|'>>'|'&>'|'&>>')
-          [ "$js_v" = "/dev/null" ] || return 0
-          ;;
-        *)
-          return 0
-          ;;
-      esac
-    fi
-  done
-
-  local js_cmd
-  if [ "${#js_starts[@]}" -eq 1 ] && [ "${#SEPS[@]}" -eq 0 ]; then
-    js_cmd=${js_starts[0]}
-  elif [ "${#js_starts[@]}" -eq 2 ] && [ "${#SEPS[@]}" -eq 1 ] && [ "${SEPS[0]}" = "&&" ] \
-    && [ "${js_starts[0]}" -eq 0 ] && [ "${js_starts[1]}" -eq 2 ] \
-    && [ "${TREDIR[1]}" -eq 0 ] && [ "${TVAL[0]}" = "cd" ]; then
-    # 先頭に `cd <dir> &&` を 1 つだけ置いた形。cd はリテラルで、<dir> は redirect でも
-    # コマンド置換でもない 1 語。cd には heredoc も付けない (宣言時のトークン数が cd の
-    # 2 語以下なら cd 側の heredoc)。
-    case "${TVAL[1]}" in *'$('*) return 0 ;; esac
-    local js_pos
-    for js_pos in ${HD_TOKEN_POS[@]+"${HD_TOKEN_POS[@]}"}; do
-      [ "$js_pos" -gt 2 ] || return 0
-    done
-    js_cmd=${js_starts[1]}
-  else
-    return 0
-  fi
-
-  # env prefix は gh 関連の変数だけで、値は展開を含まない。コマンド語はリテラルの gh。
-  while [ "$js_cmd" -lt "$js_n" ]; do
-    if [ "${TREDIR[$js_cmd]}" -eq 1 ]; then
-      js_cmd=$((js_cmd + 1))
-      continue
-    fi
-    if [[ "${TVAL[$js_cmd]}" =~ ^([A-Za-z_][A-Za-z0-9_]*)= ]]; then
-      case "${BASH_REMATCH[1]}" in
-        GH_TOKEN|GITHUB_TOKEN|GH_HOST|GH_REPO|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN) ;;
-        *) return 0 ;;
-      esac
-      case "${TVAL[$js_cmd]}" in *'$'*|*'`'*) return 0 ;; esac
-      js_cmd=$((js_cmd + 1))
-      continue
-    fi
-    break
-  done
-  [ "$js_cmd" -lt "$js_n" ] && [ "${TVAL[$js_cmd]}" = "gh" ] || return 0
-  RW_STANDALONE=1
-  return 0
-}
-
-analyze_and_rewrite() {
+analyze_invocations() {
   local LC_ALL=C
   local cmd="$1"
   local n=${#cmd} i=0
@@ -750,12 +614,6 @@ analyze_and_rewrite() {
   # heredoc pending キュー (出現順 FIFO)。
   local -a HD_DELIMS=() HD_STRIPS=() HD_QUOTED=()
   local OPAQUE=0
-  # 単独形式の判定に使う走査中の記録 (冒頭コメント「単独形式 (#567)」)。UNSAFE は置換・
-  # サブシェル・quote の無い heredoc など単独形式に含めない構文を見たら 1 にする。SEPS は
-  # top-level の区切り演算子、TRTGT / TROP は redirect target とその演算子、redir_op は
-  # 次の redirect target の演算子。
-  local UNSAFE=0 redir_op="" trt=0 trop=""
-  local -a SEPS=() TRTGT=() TROP=() HD_TOKEN_POS=()
   local HDP_OK=0 HDP_END=0 HDP_WORD="" HDP_STRIP=0 HDP_QUOTED=0
   local SCAN_END=0 SCAN_FOUND=0
   local HB_FOUND=0 HB_CONSUMED=0
@@ -813,8 +671,6 @@ analyze_and_rewrite() {
           elif [ "${cmd:$((i+1)):1}" = "{" ]; then
             _consume_parameter_expansion
           else
-            # `$[` は旧形式の算術展開。`$\` は行継続を挟んだ `$(` などでありうる。
-            case "${cmd:$((i+1)):1}" in '['|'\') UNSAFE=1 ;; esac
             i=$((i+1))
           fi
           ;;
@@ -884,10 +740,6 @@ analyze_and_rewrite() {
         elif [ "${cmd:$((i+1)):1}" = "(" ]; then
           _consume_process_substitution
         else
-          # ANSI-C quoting (`$'...'`) は backslash escape を解釈しないと閉じ quote を
-          # 誤るため、`$[` は旧形式の算術展開のため、`$\` は行継続を挟んだ `$(` などで
-          # ありうるため、単独形式に含めない。
-          case "${cmd:$((i+1)):1}" in "'"|'['|'\') UNSAFE=1 ;; esac
           i=$((i+1))
         fi
         ;;
@@ -936,8 +788,8 @@ analyze_and_rewrite() {
         redir_next=1
         nc="${cmd:$((i+1)):1}"
         case "$nc" in
-          '>'|'|'|'&') redir_op=">$nc"; i=$((i+2)) ;;
-          *) redir_op=">"; i=$((i+1)) ;;
+          '>'|'|'|'&') i=$((i+2)) ;;
+          *) i=$((i+1)) ;;
         esac
         ;;
       '<')
@@ -954,20 +806,16 @@ analyze_and_rewrite() {
           redir_next=1
           nc="${cmd:$((i+1)):1}"
           case "$nc" in
-            '&'|'>') redir_op="<$nc"; i=$((i+2)) ;;
-            *) redir_op="<"; i=$((i+1)) ;;
+            '&'|'>') i=$((i+2)) ;;
+            *) i=$((i+1)) ;;
           esac
         elif [ "${cmd:$((i+2)):1}" = "<" ]; then
           # herestring `<<<`。 heredoc ではない。 3 文字進めて通常のトークン境界にする。
           redir_next=1
-          redir_op="<<<"
           i=$((i+3))
         else
           _parse_heredoc_declaration
           if [ "$HDP_OK" -eq 0 ]; then OPAQUE=1; break; fi
-          # quote の無い delimiter の本文では $(...) が展開されるため単独形式に含めない。
-          if [ "$HDP_QUOTED" -eq 0 ]; then UNSAFE=1; fi
-          HD_TOKEN_POS+=("${#TVAL[@]}")
           HD_DELIMS+=("$HDP_WORD")
           HD_STRIPS+=("$HDP_STRIP")
           HD_QUOTED+=("$HDP_QUOTED")
@@ -976,7 +824,7 @@ analyze_and_rewrite() {
         ;;
       "$NL")
         # **改行は command-start にしない** (pend は立てない): here-doc 本文の各行を
-        # 新規コマンドと誤認して本文に --draft を挿入し破壊するのを防ぐため。 代わりに
+        # 新規コマンドと誤認するのを防ぐため。 代わりに
         # nl=1 を立て、 次のトークンに「物理行頭」フラグ (TNL) を付ける。 pending
         # heredoc があれば、 ここから本文モードに入り delimiter 行まで丸ごとスキップする。
         _flush_token
@@ -1001,7 +849,6 @@ analyze_and_rewrite() {
         ;;
       ';')
         _flush_token
-        SEPS+=(";")
         pend=1
         i=$((i+1))
         ;;
@@ -1011,17 +858,9 @@ analyze_and_rewrite() {
         if [ "$c" = "&" ] && [ "$nc" = ">" ]; then
           # Bash の combined redirect `&>` / `&>>`。command boundary ではない。
           redir_next=1
-          if [ "${cmd:$((i+2)):1}" = ">" ]; then
-            redir_op="&>>"; i=$((i+3))
-          else
-            redir_op="&>"; i=$((i+2))
-          fi
+          if [ "${cmd:$((i+2)):1}" = ">" ]; then i=$((i+3)); else i=$((i+2)); fi
         else
-          if [ "$nc" = "$c" ]; then
-            SEPS+=("$c$c"); i=$((i+2))
-          else
-            SEPS+=("$c"); i=$((i+1))
-          fi
+          if [ "$nc" = "$c" ]; then i=$((i+2)); else i=$((i+1)); fi
           pend=1
         fi
         ;;
@@ -1029,8 +868,7 @@ analyze_and_rewrite() {
         if [ "$started" -eq 1 ]; then
           # `$()` / `$((...))` は直前の `$` branch で丸ごと消費済み。
           # ここに到達するトークン途中の `(` は関数定義 / 配列代入等の
-          # 構文として 1 文字進める (単独形式には含めない)。
-          UNSAFE=1
+          # 構文として 1 文字進める。
           i=$((i+1))
         else
           # コマンド位置の `((...))` は算術コマンド、`(...)` は
@@ -1045,9 +883,7 @@ analyze_and_rewrite() {
         fi
         ;;
       ')')
-        # top-level の閉じ括弧は単独形式に含めない。
         _flush_token
-        UNSAFE=1
         pend=1; i=$((i+1))
         ;;
       *)
@@ -1059,7 +895,7 @@ analyze_and_rewrite() {
   _flush_token
 
   local ntok=${#TVAL[@]} t=0 v
-  local -a INS=()   # ` --draft` を挿入するオフセット (昇順)
+  local -a INS=()   # draft 指定の無い invocation の `create` 末尾オフセット (#567 より前の挿入位置)
   while [ "$t" -lt "$ntok" ]; do
     if [ "${TSTART[$t]}" -eq 1 ] && [ "${TREDIR[$t]}" -eq 0 ]; then
       local k=$t
@@ -1187,7 +1023,7 @@ analyze_and_rewrite() {
                   # 全体判定する (このループ内で per-invocation に判定すると、 fallback が
                   # 対象 invocation の外側で発動したケースを見逃す)。
                   if [ "$off" -eq 1 ]; then
-                    RW_DENY=1
+                    DENY_NON_DRAFT=1
                   elif [ "$on" -eq 0 ]; then
                     INS+=("${TEND[$cidx]}")
                   fi
@@ -1203,33 +1039,20 @@ analyze_and_rewrite() {
 
   # opaque fallback (#144) が発動していたら、 発動位置 (対象 invocation の引数領域内か、
   # 別コマンドの領域か) に依らず常に deny する (契約 1 本化。 fallback 以降は解析不能な
-  # ため、 挿入対象があっても書き換えを返さず、 コマンド文字列は原文のまま返す)。
+  # ため、 draft 指定の無い invocation があっても fallback の理由で deny する)。
   if [ "$OPAQUE" -eq 1 ]; then
-    RW_DENY=1
-    RW_CHANGED=0
-    RW_OUT="$cmd"
+    DENY_NON_DRAFT=1
     return
   fi
 
-  _judge_standalone
-
-  local m=${#INS[@]}
-  if [ "$m" -eq 0 ]; then RW_CHANGED=0; RW_OUT="$cmd"; return; fi
-  # オフセットは昇順なので、 後ろから挿入して前方オフセットの不変性を保つ。
-  local result="$cmd" idx=$((m-1)) off
-  while [ "$idx" -ge 0 ]; do
-    off="${INS[$idx]}"
-    result="${result:0:$off} --draft${result:$off}"
-    idx=$((idx-1))
-  done
-  RW_CHANGED=1; RW_OUT="$result"
+  if [ "${#INS[@]}" -gt 0 ]; then MISSING_DRAFT=1; fi
 }
 
-analyze_and_rewrite "$COMMAND"
+analyze_invocations "$COMMAND"
 
 # `--draft=false` 等の明示的 非 draft 指定、 または未対応 heredoc delimiter 構文による
 # opaque fallback (発動位置に依らず) は enforce 方針違反 / 解析不能として deny する。
-if [ "$RW_DENY" -eq 1 ]; then
+if [ "$DENY_NON_DRAFT" -eq 1 ]; then
   jq -n '{
     "hookSpecificOutput": {
       "hookEventName": "PreToolUse",
@@ -1240,28 +1063,15 @@ if [ "$RW_DENY" -eq 1 ]; then
   exit 0
 fi
 
-# どの invocation も既に draft 指定済みなら書き換え不要。
-[ "$RW_CHANGED" -eq 1 ] || exit 0
+# どの invocation も既に draft 指定済みなら介入しない。 実行の許可は通常の許可フローに任せる。
+[ "$MISSING_DRAFT" -eq 1 ] || exit 0
 
-# 書き換えが要るコマンドは、単独形式のときだけ allow を返す。
-if [ "$RW_STANDALONE" -ne 1 ]; then
-  jq -n --arg reason "$NOT_STANDALONE_REASON" '{
-    "hookSpecificOutput": {
-      "hookEventName": "PreToolUse",
-      "permissionDecision": "deny",
-      "permissionDecisionReason": $reason
-    }
-  }'
-  exit 0
-fi
-
-jq -n --arg cmd "$RW_OUT" '{
+# draft 指定の無い invocation があれば、 書き換えて allow を返さず deny し、 付け直しを案内する
+# (理由は冒頭の 「書き換えずに deny する理由 (#567)」)。
+jq -n '{
   "hookSpecificOutput": {
     "hookEventName": "PreToolUse",
-    "permissionDecision": "allow",
-    "permissionDecisionReason": "PR は draft として作成されます",
-    "updatedInput": {
-      "command": $cmd
-    }
+    "permissionDecision": "deny",
+    "permissionDecisionReason": "enforce-draft-pr: draft 指定の無い `gh pr create` を含むため、このコマンドは実行していません。このプラグインの方針 (PR は必ず draft で起こす) により、`gh pr create` に --draft を付けて実行し直してください (例: `gh pr create --draft --title ...`)。draft 強制が不要ならこのプラグインを無効化してください。"
   }
 }'
