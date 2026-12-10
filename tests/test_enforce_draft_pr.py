@@ -9,13 +9,14 @@ regression suite である。テストの期待値は hook の公開契約であ
   を渡して起動する。
 - stdout の契約:
   - 不介入: 空出力、exit 0
-  - 書き換え: JSON。`.hookSpecificOutput.permissionDecision == "allow"` かつ
-    `.hookSpecificOutput.updatedInput.command` に書き換え後コマンド。単独形式 (契約 6) の
-    コマンドに限る
   - deny: JSON。`.hookSpecificOutput.permissionDecision == "deny"`、`updatedInput` なし
-- 挿入規則 (新仕様でも不変): 対象 `gh ... pr create` invocation の `create` トークン末尾
-  直後に ` --draft` (半角スペース + `--draft`) を挿入する。末尾 LF を含めて挿入以外は
-  1 バイトも変更しない。
+  - hook は allow を返さず、コマンドを書き換えない (#567)。許可は Claude Code の通常の
+    許可フローに任せる
+- draft 指定の無い `gh ... pr create` invocation (対象 invocation) が 1 つでもあれば、
+  `--draft` を付けて実行し直すよう案内して deny する。理由文は `DRAFT_REQUIRED_MARKER` を
+  含む。明示的な非 draft と opaque fallback の deny は従来の理由文を使い、
+  `DRAFT_REQUIRED_MARKER` を含まない。draft 指定の無い invocation が同じコマンドにあっても、
+  こちらの理由文を優先する。
 
 ## 新仕様の契約 (heredoc / 行継続 / 性能)
 
@@ -39,38 +40,24 @@ regression suite である。テストの期待値は hook の公開契約であ
    使う難読化で bypass できるため、解析できない領域が生じた時点で fail-closed に倒す。
    冒頭の粗フィルタ (`*gh*pr*create*`) を通過した入力のみがスキャナに到達するため、
    `gh pr create` 風文字列を全く含まない無関係コマンドがこの deny に到達することはない。
-   fallback より前に separator で完結した invocation への ` --draft` 挿入も行わない
-   (deny が全体に優先する)。
+   fallback より前に separator で完結した invocation に draft 指定が無くても、opaque
+   fallback の deny が全体に優先する。
    `<<'WORD'` / `<<"WORD"` / `<<\\WORD` はいずれも quoted delimiter であり、本文で
    行継続処理を行わない。
 3. **算術式スキップ**: `$((...))` / コマンド位置の `((...))` は対応する `))` まで (内部括弧
    の深度追跡込み) を不透明に取り込み、内部の `<<` (ビットシフト) を heredoc と誤認しない。
 4. **行継続のスキャナ内処理**: 解析前の一括削除 (normalize) を廃止し、スキャナが文脈依存で
    処理する。quote 外・double quote 内の `\\<LF>` は行継続 (トークンを連結し、行境界にしな
-   い)。single quote 内・quoted heredoc 本文内の `\\<LF>` は literal データ。出力コマンド
-   文字列はどのケースでも原文保持 (挿入のみ)。double quote 内の行継続はトークン値の解釈にも
-   適用され、`--draft=` 値の falsy 判定は行継続除去後の値で行う。
+   い)。single quote 内・quoted heredoc 本文内の `\\<LF>` は literal データ。double quote
+   内の行継続はトークン値の解釈にも適用され、`--draft=` 値の falsy 判定は行継続除去後の値で行う。
 5. **性能**: 数十 KB の body を持つコマンドは、入力パターン (通常 quoted body / escape
    密集 / 短い行が密集する heredoc / 行継続密集) に依らず 5 秒以内に完了する。
-6. **単独形式 (#567)**: allow は許可の確認を飛ばすため、`--draft` の挿入が要る invocation
-   (対象 invocation) を含むコマンドは、次をすべて満たすときだけ書き換えて allow を返し、
-   1 つでも満たさなければ deny を返す (理由文に単独で実行し直す案内を含める)。
-   - top-level のコマンドは対象 invocation の 1 つだけ。ただし先頭に `cd <dir> &&` を 1 つ
-     置いてよい (`cd` はリテラル、`<dir>` は 1 語で、redirect と heredoc を付けない)。コメントは
-     コマンドとして数えない。改行で始まる行は、先頭が redirect でもコマンドとして数える。
-     区切り演算子は `cd <dir> &&` の `&&` 以外を含まない (末尾の `;` / `&` も含めない)
-   - コマンド語はリテラルの `gh` (パスや quote・展開を含まない)。env prefix は gh 関連の
-     変数 (`GH_TOKEN` / `GITHUB_TOKEN` / `GH_HOST` / `GH_REPO` / `GH_ENTERPRISE_TOKEN` /
-     `GITHUB_ENTERPRISE_TOKEN`) だけで、値は展開を含まない
-   - コマンド置換 (`$(...)` / バッククォート) を含まない
-   - 展開は `$NAME` と `${NAME}` だけ。演算子・変換付きのパラメータ展開、算術展開
-     (`$((...))` / `$[...]`)、算術コマンド、ANSI-C quoting (`$'...'`) を含まない。`$` の
-     直後に backslash (行継続を含む) を置いた形も含めない
-   - プロセス置換とサブシェルを含まない
-   - リダイレクトは fd の複製 (`N>&M` / `>&M` / `N<&M`)、`/dev/null` への出力
-     (`>` / `>>` / `&>` / `&>>` / `>&`)、対象 invocation に付けた quote 付き delimiter の
-     heredoc だけ。quote の無い delimiter の heredoc・here-string・ファイルへの入出力は不可
-   挿入が不要なコマンド (draft 指定済み) は、連結形式でも不介入のまま。
+
+#567 より前は対象 invocation の `create` 直後に ` --draft` を挿入して allow を返していたため、
+多くのテストは書き換え後のコマンドを期待値にしていた。書き換えて allow を返すと、同じ
+コマンドに連結した処理まで許可の確認なしに実行されうる (scanner の解釈と bash の解釈が
+ずれた箇所がそのまま許可のすり抜けになる) ため、対象 invocation の検出だけを残して deny
+する契約に変えた。各テストは、対象 invocation を検出できること (deny) を確かめる。
 
 ## テストグループ
 
@@ -78,15 +65,10 @@ regression suite である。テストの期待値は hook の公開契約であ
 - グループ S: command substitution / backtick / subshell の不介入境界
 - グループ H: heredoc 認識・opaque fallback
 - グループ A: 算術式と heredoc の識別
-- グループ L: 行継続の原文保持と論理 token 値
-- グループ B: 末尾 LF を含むバイト保持契約
+- グループ L: 行継続と論理 token 値
+- グループ B: 末尾 LF を含む入力
 - グループ P: 入力パターン別の性能契約
-- グループ T: 単独形式 (allow / deny / 不介入の境界)
-
-単独形式の導入 (#567) で連結形式が deny になったため、パーサの検査を目的とする既存テストは
-次のいずれかの形で検査力を保つ: 単独形式に直して allow を確認する / 実在の invocation に
-`--draft` を付けて不介入を確認する (本文の誤読は挿入が要る invocation を生み deny になる) /
-後続行の invocation を `--draft` なしで置き、終端の見逃し (不介入) と区別して deny を確認する。
+- グループ T: allow を返さない契約 (#567)
 """
 
 from __future__ import annotations
@@ -112,8 +94,8 @@ NL = "\n"
 TAB = "\t"
 BS = "\\"
 
-# 単独形式ではないための deny の理由文に含まれる文字列 (契約 6)。
-STANDALONE_DENY_MARKERS = ("単独で実行してください", "--body-file")
+# draft 指定の無い invocation を deny するときの理由文に含まれる文字列。
+DRAFT_REQUIRED_MARKER = "--draft を付けて実行し直してください"
 
 
 def run_hook(command: str, timeout: float = 30.0) -> tuple[int, str]:
@@ -131,17 +113,16 @@ def run_hook(command: str, timeout: float = 30.0) -> tuple[int, str]:
 
 @unittest.skipUnless(shutil.which("jq"), "hook integration requires jq")
 class EnforceDraftPrTest(unittest.TestCase):
-    def assert_rewrite(self, command: str, expected_command: str) -> None:
-        """allow で書き換えられ、updatedInput.command が期待値と完全一致することを確認する。"""
+    def assert_draft_required(self, command: str) -> None:
+        """draft 指定の無い invocation を検出して deny し、--draft を付けた再実行を案内することを確認する。"""
         returncode, stdout = run_hook(command)
         self.assertEqual(returncode, 0, stdout)
-        self.assertNotEqual(stdout, "", "書き換え (allow) を期待したが hook は不介入 (空出力) だった")
+        self.assertNotEqual(stdout, "", "deny を期待したが hook は不介入 (空出力) だった")
         payload = json.loads(stdout)
         hook_output = payload["hookSpecificOutput"]
-        self.assertEqual(hook_output["permissionDecision"], "allow", stdout)
-        self.assertEqual(
-            hook_output["updatedInput"]["command"], expected_command, stdout
-        )
+        self.assertEqual(hook_output["permissionDecision"], "deny", stdout)
+        self.assertNotIn("updatedInput", hook_output)
+        self.assertIn(DRAFT_REQUIRED_MARKER, hook_output["permissionDecisionReason"], stdout)
 
     def assert_no_intervention(self, command: str) -> None:
         """不介入 (空出力、exit 0) であることを確認する。"""
@@ -150,17 +131,12 @@ class EnforceDraftPrTest(unittest.TestCase):
         self.assertEqual(stdout, "")
 
     def assert_denied(self, command: str) -> None:
-        """deny (permissionDecision == "deny"、updatedInput なし) であることを確認する。"""
-        returncode, stdout = run_hook(command)
-        self.assertEqual(returncode, 0, stdout)
-        self.assertNotEqual(stdout, "", "deny を期待したが hook は不介入 (空出力) だった")
-        payload = json.loads(stdout)
-        hook_output = payload["hookSpecificOutput"]
-        self.assertEqual(hook_output["permissionDecision"], "deny", stdout)
-        self.assertNotIn("updatedInput", hook_output)
+        """明示的な非 draft または opaque fallback の理由で deny することを確認する。
 
-    def assert_not_standalone_denied(self, command: str) -> None:
-        """単独形式ではないための deny (理由文が単独での実行を案内する) であることを確認する。"""
+        draft 指定が無いことだけを理由にした deny (DRAFT_REQUIRED_MARKER を含む理由文) は
+        失敗とする。falsy な draft 指定を見逃す実装は付け直しを案内するが、案内どおり
+        `--draft` を付けても後着の falsy が勝ち、非 draft PR が作られるため。
+        """
         returncode, stdout = run_hook(command)
         self.assertEqual(returncode, 0, stdout)
         self.assertNotEqual(stdout, "", "deny を期待したが hook は不介入 (空出力) だった")
@@ -168,8 +144,9 @@ class EnforceDraftPrTest(unittest.TestCase):
         hook_output = payload["hookSpecificOutput"]
         self.assertEqual(hook_output["permissionDecision"], "deny", stdout)
         self.assertNotIn("updatedInput", hook_output)
-        for marker in STANDALONE_DENY_MARKERS:
-            self.assertIn(marker, hook_output["permissionDecisionReason"], stdout)
+        self.assertNotIn(
+            DRAFT_REQUIRED_MARKER, hook_output["permissionDecisionReason"], stdout
+        )
 
     # ------------------------------------------------------------------
     # グループ R: 既存挙動 regression と redirection 境界
@@ -177,8 +154,7 @@ class EnforceDraftPrTest(unittest.TestCase):
 
     def test_r01_normal_insertion(self) -> None:
         command = 'gh pr create --title "t" --body "b"'
-        expected = 'gh pr create --draft --title "t" --body "b"'
-        self.assert_rewrite(command, expected)
+        self.assert_draft_required(command)
 
     def test_r02_existing_draft_passthrough(self) -> None:
         command = 'gh pr create --draft --title "t" --body "b"'
@@ -196,72 +172,59 @@ class EnforceDraftPrTest(unittest.TestCase):
         command = 'gh pr create --draft="false" --title "t" --body "b"'
         self.assert_denied(command)
 
-    def test_r06_multiple_invocations_denied(self) -> None:
-        # 挿入が要る invocation を連結したコマンドは単独形式ではないため deny する。
+    def test_r06_multiple_invocations_each_inserted(self) -> None:
         command = (
             'gh pr create --title "a" --body "b"; '
             'gh pr create --title "c" --body "d"'
         )
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_r07_quoted_body_contains_gh_pr_create_not_intervened(self) -> None:
         command = (
             'gh pr create --title "t" '
             '--body "see: gh pr create --draft=false example"'
         )
-        expected = (
-            'gh pr create --draft --title "t" '
-            '--body "see: gh pr create --draft=false example"'
-        )
-        self.assert_rewrite(command, expected)
+        self.assert_draft_required(command)
 
     def test_r08_env_prefix(self) -> None:
         command = 'GH_TOKEN=x gh pr create --title "t" --body "b"'
-        expected = 'GH_TOKEN=x gh pr create --draft --title "t" --body "b"'
-        self.assert_rewrite(command, expected)
+        self.assert_draft_required(command)
 
     def test_r09_global_repo_option(self) -> None:
         command = 'gh -R owner/repo pr create --title "t" --body "b"'
-        expected = 'gh -R owner/repo pr create --draft --title "t" --body "b"'
-        self.assert_rewrite(command, expected)
+        self.assert_draft_required(command)
 
     def test_r10_cd_chain(self) -> None:
         command = 'cd repo && gh pr create --title "t" --body "b"'
-        expected = 'cd repo && gh pr create --draft --title "t" --body "b"'
-        self.assert_rewrite(command, expected)
+        self.assert_draft_required(command)
 
     def test_r11_non_target_command(self) -> None:
         command = "echo hello"
         self.assert_no_intervention(command)
 
-    def test_r12_pipe_right_hand_side_denied(self) -> None:
+    def test_r12_pipe_right_hand_side(self) -> None:
         command = 'cat notes.md | gh pr create --title "t" --body-file -'
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_r13_leading_comment_line(self) -> None:
         command = "# prepare" + NL + 'gh pr create --title "t" --body "b"'
-        expected = (
-            "# prepare" + NL + 'gh pr create --draft --title "t" --body "b"'
-        )
-        self.assert_rewrite(command, expected)
+        self.assert_draft_required(command)
 
     def test_r14_draft_state_reset_between_invocations(self) -> None:
-        # truthy 状態を invocation 間でリセットしない誤実装は 2 個目も draft 指定済み
-        # と誤認して不介入にするため fail する。正しい実装は 2 個目に挿入が要ると判定し、
-        # 連結形式なので deny する。
+        # truthy 状態を invocation 間でリセットしない誤実装は 2 個目を draft 指定
+        # ありと誤認して不介入になり、非 draft PR が作られるため fail する。
         command = (
             'gh pr create --draft --title "a" --body "b"; '
             'gh pr create --title "c" --body "d"'
         )
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_r15_flag_shaped_value_not_treated_as_flag(self) -> None:
         # 値取りオプションの値は flag 判定から除外される。値を flag と誤認する
         # 実装は「draft 指定あり」として不介入になり、非 draft PR が作られる
         # ため fail する。
         command = 'gh pr create --title --draft --body "b"'
-        expected = 'gh pr create --draft --title --draft --body "b"'
-        self.assert_rewrite(command, expected)
+        self.assert_draft_required(command)
 
     def test_r16_falsy_after_truthy_denied(self) -> None:
         # falsy は truthy より優先して deny する (出現順に依らない)。truthy を
@@ -273,12 +236,11 @@ class EnforceDraftPrTest(unittest.TestCase):
 
     def test_r17_redirection_target_not_treated_as_draft_flag(self) -> None:
         # redirection target は gh の引数ではない。`--draft` という名前の出力先を
-        # draft flag と誤認すると draft 指定済みとして不介入になる。正しい実装は挿入が
-        # 要ると判定し、ファイルへのリダイレクトなので deny する。
+        # draft flag と誤認すると不介入になり、非 draft PR が作られる。
         for redirection in (">--draft", "> --draft", "2>--draft", "2> --draft"):
             with self.subTest(redirection=redirection):
                 command = f'gh pr create --title "t" --body "b" {redirection}'
-                self.assert_not_standalone_denied(command)
+                self.assert_draft_required(command)
 
     def test_r18_draft_false_after_compound_redirection_denied(self) -> None:
         # `>&` / `&>` を command separator と誤認すると、その後の falsy flag が
@@ -292,8 +254,6 @@ class EnforceDraftPrTest(unittest.TestCase):
                 self.assert_denied(command)
 
     def test_r19_interspersed_redirections_do_not_hide_invocation(self) -> None:
-        # redirection が invocation を隠すと不介入になる。正しい実装は invocation を
-        # 検出し、ファイルへのリダイレクトなので deny する。
         commands = (
             "gh >pr.log pr create --title t --body b",
             "gh pr >pr.log create --title t --body b",
@@ -302,33 +262,31 @@ class EnforceDraftPrTest(unittest.TestCase):
         )
         for command in commands:
             with self.subTest(command=command):
-                self.assert_not_standalone_denied(command)
+                self.assert_draft_required(command)
 
     def test_r20_redirection_not_consumed_as_option_value(self) -> None:
         # shell は redirect と target を argv から除くため、`--draft*` は title の値。
-        # 値を draft flag と誤認すると不介入 (または非 draft の deny) になる。正しい実装は
-        # 挿入が要ると判定し、ファイルへのリダイレクトなので単独形式違反として deny する。
+        # draft 指定は無いので、付け直しを案内して deny しなければならない。
         for title_value in ("--draft", "--draft=false"):
             with self.subTest(title_value=title_value):
                 command = f"gh pr create --title >pr.log {title_value} --body b"
-                self.assert_not_standalone_denied(command)
+                self.assert_draft_required(command)
 
     def test_r21_process_substitution_redirection_keeps_argument_scan(self) -> None:
         command = "gh pr create < <(printf body) --draft=false --title t"
         self.assert_denied(command)
+
         command = "gh pr create --body-file <(printf body) --title t"
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_r22_repo_option_value_skips_interspersed_redirection(self) -> None:
-        # repo option の値の前に redirection があっても invocation を検出する。検出
-        # できなければ不介入になる。ファイルへのリダイレクトなので deny する。
         commands = (
             "gh -R >pr.log owner/repo pr create --title t",
             "gh pr -R >pr.log owner/repo create --title t",
         )
         for command in commands:
             with self.subTest(command=command):
-                self.assert_not_standalone_denied(command)
+                self.assert_draft_required(command)
 
     # ------------------------------------------------------------------
     # グループ S: command substitution / backtick / subshell の不介入境界
@@ -353,32 +311,26 @@ class EnforceDraftPrTest(unittest.TestCase):
         command = '(echo hi; gh pr create --title t --body b)'
         self.assert_no_intervention(command)
 
-    def test_s05_top_level_after_command_substitution_is_denied(self) -> None:
-        # 置換・サブシェルの後の top-level invocation を検出できない実装は不介入に
-        # なる。正しい実装は検出し、連結形式なので deny する。
+    def test_s05_only_top_level_after_command_substitution_is_rewritten(self) -> None:
         command = (
             'NOTES=$(echo hi; gh pr create --title inner --body b); '
             'gh pr create --title outer --body b'
         )
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
-    def test_s06_top_level_after_backtick_is_denied(self) -> None:
-        # 置換・サブシェルの後の top-level invocation を検出できない実装は不介入に
-        # なる。正しい実装は検出し、連結形式なので deny する。
+    def test_s06_only_top_level_after_backtick_is_rewritten(self) -> None:
         command = (
             'NOTES=`echo hi; gh pr create --title inner --body b`; '
             'gh pr create --title outer --body b'
         )
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
-    def test_s07_top_level_after_subshell_is_denied(self) -> None:
-        # 置換・サブシェルの後の top-level invocation を検出できない実装は不介入に
-        # なる。正しい実装は検出し、連結形式なので deny する。
+    def test_s07_only_top_level_after_subshell_is_rewritten(self) -> None:
         command = (
             '(echo hi; gh pr create --title inner --body b); '
             'gh pr create --title outer --body b'
         )
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_s08_nested_quotes_and_parens_stay_inside_substitution(self) -> None:
         command = (
@@ -387,14 +339,12 @@ class EnforceDraftPrTest(unittest.TestCase):
         )
         self.assert_no_intervention(command)
 
-    def test_s09_substitution_in_env_prefix_is_denied(self) -> None:
-        # env prefix の値のコマンド置換は実行されるため、単独形式ではない。
-        # assignment を 1 token に保てない実装は invocation を見失い不介入になる。
+    def test_s09_substitution_in_env_prefix_keeps_top_level_detection(self) -> None:
         command = (
             'TOKEN=$(printf x; echo y) '
             'gh pr create --title outer --body b'
         )
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_s10_substitution_in_env_prefix_keeps_top_level_falsy_deny(self) -> None:
         command = (
@@ -414,18 +364,14 @@ class EnforceDraftPrTest(unittest.TestCase):
             + "echo hi; gh pr create --title inner --body b); "
             + "gh pr create --title outer --body b"
         )
-        # 置換の範囲を誤ると top-level invocation を見失い不介入になる。正しい実装は
-        # invocation を検出し、置換を含む (または連結形式) ので deny する。
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_s12_parameter_expansion_open_paren_does_not_hide_top_level(self) -> None:
         command = (
             'NOTES=$(printf %s ${v:-(}); '
             'gh pr create --title outer --body b'
         )
-        # 置換の範囲を誤ると top-level invocation を見失い不介入になる。正しい実装は
-        # invocation を検出し、置換を含む (または連結形式) ので deny する。
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_s13_parameter_expansion_close_paren_does_not_expose_inner(self) -> None:
         command = (
@@ -433,18 +379,14 @@ class EnforceDraftPrTest(unittest.TestCase):
             'gh pr create --title inner --body b); '
             'gh pr create --title outer --body b'
         )
-        # 置換の範囲を誤ると top-level invocation を見失い不介入になる。正しい実装は
-        # invocation を検出し、置換を含む (または連結形式) ので deny する。
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_s14_arithmetic_shift_inside_env_substitution_keeps_gate(self) -> None:
         command = (
             'TOKEN=$(echo $((1<<2+1))) '
             'gh pr create --title outer --body b'
         )
-        # 置換の範囲を誤ると top-level invocation を見失い不介入になる。正しい実装は
-        # invocation を検出し、置換を含む (または連結形式) ので deny する。
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_s15_process_substitution_comment_paren_keeps_top_level(self) -> None:
         command = (
@@ -452,9 +394,7 @@ class EnforceDraftPrTest(unittest.TestCase):
             + NL
             + "); gh pr create --title outer --body b"
         )
-        # プロセス置換の範囲を誤ると top-level invocation を見失い不介入になる。正しい
-        # 実装は invocation を検出し、プロセス置換を含む連結形式なので deny する。
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_s16_process_substitution_comment_close_paren_stays_opaque(self) -> None:
         command = (
@@ -462,9 +402,7 @@ class EnforceDraftPrTest(unittest.TestCase):
             + NL
             + "); gh pr create --title outer --body b"
         )
-        # プロセス置換の範囲を誤ると top-level invocation を見失い不介入になる。正しい
-        # 実装は invocation を検出し、プロセス置換を含む連結形式なので deny する。
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_s17_process_substitution_heredoc_paren_keeps_top_level(self) -> None:
         command = (
@@ -476,27 +414,21 @@ class EnforceDraftPrTest(unittest.TestCase):
             + NL
             + "); gh pr create --title outer --body b"
         )
-        # プロセス置換の範囲を誤ると top-level invocation を見失い不介入になる。正しい
-        # 実装は invocation を検出し、プロセス置換を含む連結形式なので deny する。
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_s18_quoted_env_substitution_keeps_top_level_gate(self) -> None:
         command = (
             'TOKEN="$(printf "%s" "x y")" '
             'gh pr create --title outer --body b'
         )
-        # 置換の範囲を誤ると top-level invocation を見失い不介入になる。正しい実装は
-        # invocation を検出し、置換を含む (または連結形式) ので deny する。
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_s19_quoted_env_substitution_keeps_inner_opaque(self) -> None:
         command = (
             'TOKEN="$(echo x; gh pr create --title inner --body b)" '
             'gh pr create --title outer --body b'
         )
-        # 置換の範囲を誤ると top-level invocation を見失い不介入になる。正しい実装は
-        # invocation を検出し、置換を含む (または連結形式) ので deny する。
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_s20_quoted_env_line_continuation_keeps_substitution_scope(self) -> None:
         command = (
@@ -506,17 +438,15 @@ class EnforceDraftPrTest(unittest.TestCase):
             + '$(printf "%s" "x y")" '
             + 'gh pr create --title outer --body b'
         )
-        # 置換の範囲を誤ると top-level invocation を見失い不介入になる。正しい実装は
-        # invocation を検出し、置換を含む (または連結形式) ので deny する。
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     # ------------------------------------------------------------------
     # グループ H: heredoc 認識・opaque fallback
     # ------------------------------------------------------------------
 
     def test_h01_heredoc_body_separators_not_intervened(self) -> None:
-        # 対応範囲は scanner が command-start に影響させる現行 5 種
-        # (`;` `&&` `||` `|` `&`)。bash 全 control operator の網羅ではない。
+        # 実在の invocation は draft 指定済み。本文を誤読する実装は本文の invocation に
+        # draft 指定が無いと判定して deny するため、正しい実装 (不介入) と区別できる。
         separators = (";", " &&", " ||", " |", " &")
         for separator in separators:
             with self.subTest(separator=separator):
@@ -526,61 +456,44 @@ class EnforceDraftPrTest(unittest.TestCase):
                     + " gh pr create --title x --body y is the old way"
                 )
                 command = (
-                    "gh pr create --title \"t\" --body-file - <<'EOF'"
+                    'gh pr create --draft --title "t" --body-file - <<EOF'
                     + NL
                     + body_line
                     + NL
                     + "EOF"
                 )
-                expected = (
-                    "gh pr create --draft --title \"t\" --body-file - <<'EOF'"
-                    + NL
-                    + body_line
-                    + NL
-                    + "EOF"
-                )
-                self.assert_rewrite(command, expected)
+                self.assert_no_intervention(command)
 
     def test_h01b_heredoc_body_parenthesis_not_intervened(self) -> None:
+        # 実在の invocation は draft 指定済み。本文を誤読する実装は本文の invocation に
+        # draft 指定が無いと判定して deny するため、正しい実装 (不介入) と区別できる。
         command = (
-            "gh pr create --title \"t\" --body-file - <<'EOF'"
+            'gh pr create --draft --title "t" --body-file - <<EOF'
             + NL
             + "see (gh pr create --title x --body y) usage"
             + NL
             + "EOF"
         )
-        expected = (
-            "gh pr create --draft --title \"t\" --body-file - <<'EOF'"
-            + NL
-            + "see (gh pr create --title x --body y) usage"
-            + NL
-            + "EOF"
-        )
-        self.assert_rewrite(command, expected)
+        self.assert_no_intervention(command)
 
     def test_h02_heredoc_body_draft_false_not_denied(self) -> None:
+        # 実在の invocation は draft 指定済み。本文を誤読する実装は本文の invocation に
+        # draft 指定が無いと判定して deny するため、正しい実装 (不介入) と区別できる。
         command = (
-            "gh pr create --title \"t\" --body-file - <<'EOF'"
+            'gh pr create --draft --title "t" --body-file - <<EOF'
             + NL
             + "note; gh pr create --draft=false was the old way"
             + NL
             + "EOF"
         )
-        expected = (
-            "gh pr create --draft --title \"t\" --body-file - <<'EOF'"
-            + NL
-            + "note; gh pr create --draft=false was the old way"
-            + NL
-            + "EOF"
-        )
-        self.assert_rewrite(command, expected)
+        self.assert_no_intervention(command)
 
     def test_h03a_single_quoted_delimiter(self) -> None:
-        # 本文の後の行を検出できない実装は allow を返し、連結したコマンドの許可の確認を
-        # 飛ばしてしまう。正しい実装は後続行の invocation を検出し、連結形式なので deny
-        # する (単独形式での allow は T 群で確認する)。
+        # 1 つ目の invocation は draft 指定済みで、後続行の invocation だけ draft 指定が
+        # 無い。本文や式の終わりを見逃す実装は後続行を見失い不介入になるため、正しい
+        # 実装 (deny) と区別できる。
         command = (
-            "gh pr create --title \"t\" --body-file - <<'EOF'"
+            "gh pr create --draft --title \"t\" --body-file - <<'EOF'"
             + NL
             + "Run tests first; gh pr create --title x --body y is the old way"
             + NL
@@ -588,14 +501,14 @@ class EnforceDraftPrTest(unittest.TestCase):
             + NL
             + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_h03b_double_quoted_delimiter(self) -> None:
-        # 本文の後の行を検出できない実装は allow を返し、連結したコマンドの許可の確認を
-        # 飛ばしてしまう。正しい実装は後続行の invocation を検出し、連結形式なので deny
-        # する (単独形式での allow は T 群で確認する)。
+        # 1 つ目の invocation は draft 指定済みで、後続行の invocation だけ draft 指定が
+        # 無い。本文や式の終わりを見逃す実装は後続行を見失い不介入になるため、正しい
+        # 実装 (deny) と区別できる。
         command = (
-            'gh pr create --title "t" --body-file - <<"EOF"'
+            'gh pr create --draft --title "t" --body-file - <<"EOF"'
             + NL
             + "Run tests first; gh pr create --title x --body y is the old way"
             + NL
@@ -603,16 +516,14 @@ class EnforceDraftPrTest(unittest.TestCase):
             + NL
             + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_h03c_backslash_escaped_delimiter(self) -> None:
-        # 本文の後の行を検出できない実装は allow を返し、連結したコマンドの許可の確認を
-        # 飛ばしてしまう。正しい実装は後続行の invocation を検出し、連結形式なので deny
-        # する (単独形式での allow は T 群で確認する)。
+        # 1 つ目の invocation は draft 指定済みで、後続行の invocation だけ draft 指定が
+        # 無い。本文や式の終わりを見逃す実装は後続行を見失い不介入になるため、正しい
+        # 実装 (deny) と区別できる。
         command = (
-            'gh pr create --title "t" --body-file - <<'
-            + BS
-            + "EOF"
+            'gh pr create --draft --title "t" --body-file - <<\\EOF'
             + NL
             + "Run tests first; gh pr create --title x --body y is the old way"
             + NL
@@ -620,12 +531,12 @@ class EnforceDraftPrTest(unittest.TestCase):
             + NL
             + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_h03d_space_separated_delimiter(self) -> None:
         # `<< EOF` を解析できない実装は opaque fallback で deny し、本文を誤読する実装は
-        # 本文の invocation に挿入が要ると判定して deny する。実在の invocation はどれも
-        # draft 指定済みなので、正しい実装は不介入。
+        # 本文の invocation に draft 指定が無いと判定して deny する。実在の invocation は
+        # どれも draft 指定済みなので、正しい実装は不介入。
         command = (
             'gh pr create --draft --title "t" --body-file - << EOF'
             + NL
@@ -638,8 +549,9 @@ class EnforceDraftPrTest(unittest.TestCase):
         self.assert_no_intervention(command)
 
     def test_h04_dash_heredoc_strips_leading_tabs(self) -> None:
-        # タブ付きの terminator で本文が終わらないと、後続行の invocation が本文に
-        # 隠れて不介入になる。正しい実装は後続行を検出し、連結形式なので deny する。
+        # 1 つ目の invocation は draft 指定済みで、後続行の invocation だけ draft 指定が
+        # 無い。本文や式の終わりを見逃す実装は後続行を見失い不介入になるため、正しい
+        # 実装 (deny) と区別できる。
         command = (
             'gh pr create --draft --title "t" --body-file - <<-EOF'
             + NL
@@ -651,11 +563,12 @@ class EnforceDraftPrTest(unittest.TestCase):
             + NL
             + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_h05_multiple_heredocs_same_line(self) -> None:
-        # 同一行の複数 heredoc を出現順に消費できないと、後続行の invocation が本文に
-        # 隠れて不介入になる。正しい実装は後続行を検出し、連結形式なので deny する。
+        # 1 つ目の invocation は draft 指定済みで、後続行の invocation だけ draft 指定が
+        # 無い。本文や式の終わりを見逃す実装は後続行を見失い不介入になるため、正しい
+        # 実装 (deny) と区別できる。
         command = (
             'cat <<A <<B; gh pr create --draft --title "t" --body "b"'
             + NL
@@ -671,11 +584,11 @@ class EnforceDraftPrTest(unittest.TestCase):
             + NL
             + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_h06_fd_numbered_heredoc(self) -> None:
-        # `3<<EOF` を heredoc と認識しない実装は本文の invocation に挿入が要ると判定して
-        # deny する。実在の invocation は draft 指定済みなので、正しい実装は不介入。
+        # 実在の invocation は draft 指定済み。本文を誤読する実装は本文の invocation に
+        # draft 指定が無いと判定して deny するため、正しい実装 (不介入) と区別できる。
         command = (
             'exec 3<<EOF; gh pr create --draft --title "t" --body "b"'
             + NL
@@ -686,6 +599,8 @@ class EnforceDraftPrTest(unittest.TestCase):
         self.assert_no_intervention(command)
 
     def test_h07_heredoc_followed_by_pipe_same_line(self) -> None:
+        # 実在の invocation は draft 指定済み。本文を誤読する実装は本文の invocation に
+        # draft 指定が無いと判定して deny するため、正しい実装 (不介入) と区別できる。
         command = (
             'cat <<EOF | gh pr create --draft --title "t" --body-file -'
             + NL
@@ -696,7 +611,9 @@ class EnforceDraftPrTest(unittest.TestCase):
         self.assert_no_intervention(command)
 
     def test_h08_unterminated_heredoc(self) -> None:
-        # 未終端の heredoc は入力末尾まで本文として消費する。本文を誤読する実装は deny する。
+        # 未終端の heredoc は入力末尾まで本文として消費する。
+        # 実在の invocation は draft 指定済み。本文を誤読する実装は本文の invocation に
+        # draft 指定が無いと判定して deny するため、正しい実装 (不介入) と区別できる。
         command = (
             'gh pr create --draft --title "t" --body-file - <<EOF'
             + NL
@@ -705,14 +622,15 @@ class EnforceDraftPrTest(unittest.TestCase):
         self.assert_no_intervention(command)
 
     def test_h09_herestring_not_misdetected_as_heredoc(self) -> None:
-        # herestring を heredoc と誤認すると後続行が本文に隠れて不介入になる。正しい
-        # 実装は後続行の invocation を検出し、連結形式なので deny する。
+        # 1 つ目の invocation は draft 指定済みで、後続行の invocation だけ draft 指定が
+        # 無い。本文や式の終わりを見逃す実装は後続行を見失い不介入になるため、正しい
+        # 実装 (deny) と区別できる。
         command = (
             'grep x <<<"data here"; gh pr create --draft --title "t" --body "b"'
             + NL
             + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_h10a_opaque_fallback_other_region_denied(self) -> None:
         # opaque fallback は宣言以降全域で解析を停止する。新契約では発動位置
@@ -722,12 +640,11 @@ class EnforceDraftPrTest(unittest.TestCase):
         # (= 旧契約なら不介入だった) が、opaque 領域内には検出不能な
         # invocation が隠れうるため fail-closed で deny する。旧契約はここが
         # 不介入となり、bash 実行時には opaque 領域内の後続コマンドがそのまま
-        # 実行される bypass の穴だった (H28 参照)。宣言行のみ抑制する誤実装は
-        # 本文の fake に、EOF 後に解析を再開する誤実装は後続行に挿入して
-        # allow になり fail する。本文先頭に unsupported delimiter `E"OF"` の
-        # prefix `E` に見える単独行を追加する: delimiter の prefix 一致で本文
-        # モードを早期 resume する誤実装は以降の fake に挿入して allow になり
-        # fail する。
+        # 実行される bypass の穴だった (H28 参照)。宣言行のみ抑制する誤実装、
+        # EOF 後に解析を再開する誤実装、delimiter の prefix 一致 (本文先頭の
+        # `E` 単独行) で本文モードを早期に抜ける誤実装は、本文の fake や後続行
+        # の invocation に draft 指定が無いことだけを理由に deny するため fail
+        # する。
         command = (
             'cat <<E"OF"; gh pr create --title "t" --body "b"'
             + NL
@@ -745,9 +662,9 @@ class EnforceDraftPrTest(unittest.TestCase):
         # opaque fallback は `<<E"OF"` 以降を一切解析しない。この invocation
         # (宣言行の `gh pr create`) 自身の draft 状態は fallback 発動時点で
         # 未確定 (宣言行に `--draft` も `--draft=false` も無い) であり、新契約
-        # (未確定 → deny) により deny する。fallback 前に確定した情報が無い
-        # まま素通しで挿入する実装は、宣言行残余に隠れた `--draft=false` に
-        # よる bypass (H20) を防げず fail する。
+        # (未確定 → deny) により deny する。fallback を無視して draft 指定が
+        # 無いことだけを理由に deny する実装は、宣言行残余に隠れた
+        # `--draft=false` による bypass (H20) を防げず fail する。
         command = (
             'gh pr create --title "t" --body-file - <<E"OF"'
             + NL
@@ -762,8 +679,8 @@ class EnforceDraftPrTest(unittest.TestCase):
     def test_h11_near_miss_terminator_lines_do_not_end_heredoc_body(
         self,
     ) -> None:
-        # near-miss 行で本文を終える誤実装は本文の invocation に挿入が要ると判定して
-        # deny する。実在の invocation は draft 指定済みなので、正しい実装は不介入。
+        # 実在の invocation は draft 指定済み。本文を誤読する実装は本文の invocation に
+        # draft 指定が無いと判定して deny するため、正しい実装 (不介入) と区別できる。
         near_miss_lines = ("EOF ", " EOF", "EOFX")
         for near_miss in near_miss_lines:
             with self.subTest(near_miss=near_miss):
@@ -779,6 +696,8 @@ class EnforceDraftPrTest(unittest.TestCase):
                 self.assert_no_intervention(command)
 
     def test_h12_dash_heredoc_strips_only_tabs_not_spaces(self) -> None:
+        # 実在の invocation は draft 指定済み。本文を誤読する実装は本文の invocation に
+        # draft 指定が無いと判定して deny するため、正しい実装 (不介入) と区別できる。
         command = (
             'gh pr create --draft --title "t" --body-file - <<-EOF'
             + NL
@@ -792,6 +711,8 @@ class EnforceDraftPrTest(unittest.TestCase):
         self.assert_no_intervention(command)
 
     def test_h13_heredoc_body_line_starting_with_invocation(self) -> None:
+        # 実在の invocation は draft 指定済み。本文を誤読する実装は本文の invocation に
+        # draft 指定が無いと判定して deny するため、正しい実装 (不介入) と区別できる。
         command = (
             'gh pr create --draft --title "t" --body-file - <<EOF'
             + NL
@@ -802,8 +723,9 @@ class EnforceDraftPrTest(unittest.TestCase):
         self.assert_no_intervention(command)
 
     def test_h14_quoted_literal_double_less_not_heredoc(self) -> None:
-        # quote 内の `<<` を heredoc と誤認すると後続行が本文に隠れて不介入になる。
-        # 正しい実装は後続行の invocation を検出し、連結形式なので deny する。
+        # 1 つ目の invocation は draft 指定済みで、後続行の invocation だけ draft 指定が
+        # 無い。本文や式の終わりを見逃す実装は後続行を見失い不介入になるため、正しい
+        # 実装 (deny) と区別できる。
         commands = (
             "echo 'a << b'; gh pr create --draft --title \"t\" --body \"b\""
             + NL
@@ -814,7 +736,7 @@ class EnforceDraftPrTest(unittest.TestCase):
         )
         for command in commands:
             with self.subTest(command=command):
-                self.assert_not_standalone_denied(command)
+                self.assert_draft_required(command)
 
     def test_h15_opaque_fallback_with_prior_draft_false_denied(self) -> None:
         # opaque fallback でも fallback 前に確定したトークンの falsy 判定は
@@ -831,7 +753,9 @@ class EnforceDraftPrTest(unittest.TestCase):
 
     def test_h16_plain_heredoc_tab_indented_terminator_not_end(self) -> None:
         # H12 の対になる negative control。ダッシュ形式 (`<<-`) 専用のタブ除去を全形式に
-        # 適用する誤実装は本文の invocation に挿入が要ると判定して deny する。
+        # 適用する誤実装は本文の invocation を検出して deny する。
+        # 実在の invocation は draft 指定済み。本文を誤読する実装は本文の invocation に
+        # draft 指定が無いと判定して deny するため、正しい実装 (不介入) と区別できる。
         command = (
             'gh pr create --draft --title "t" --body-file - <<EOF'
             + NL
@@ -846,9 +770,11 @@ class EnforceDraftPrTest(unittest.TestCase):
 
     def test_h17_mixed_mode_heredocs_per_entry_state(self) -> None:
         # 全 entry に単一 mode を共有する誤実装 (例: 全部 quoted 扱い / 全部タブ除去
-        # なし) では B の終端を誤り、後続行の invocation が本文に隠れて不介入になる。
-        # quoted delimiter A は行継続を処理しないため `linecont\` の直後の `A` 行は
-        # terminator として有効。正しい実装は後続行を検出し、連結形式なので deny する。
+        # なし) では B の終端を誤る。quoted delimiter A は行継続を処理しないため
+        # `linecont\` の直後の `A` 行は terminator として有効。
+        # 1 つ目の invocation は draft 指定済みで、後続行の invocation だけ draft 指定が
+        # 無い。本文や式の終わりを見逃す実装は後続行を見失い不介入になるため、正しい
+        # 実装 (deny) と区別できる。
         command = (
             "cat <<'A' <<-B; gh pr create --draft --title \"t\" --body \"b\""
             + NL
@@ -867,12 +793,13 @@ class EnforceDraftPrTest(unittest.TestCase):
             + NL
             + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_h18_delimiter_with_digit_and_underscore(self) -> None:
         # 契約の文字クラスは [A-Za-z0-9_-]+ で先頭位置の制限は無い。先頭を英字や識別子
-        # 開始文字に限定する誤実装は opaque fallback で deny する。実在の invocation は
-        # draft 指定済みなので、正しい実装は不介入。
+        # 開始文字に限定する誤実装は opaque fallback で deny する。
+        # 実在の invocation は draft 指定済み。本文を誤読する実装は本文の invocation に
+        # draft 指定が無いと判定して deny するため、正しい実装 (不介入) と区別できる。
         delimiters = ("EOF_1", "1EOF", "_EOF")
         for delimiter in delimiters:
             with self.subTest(delimiter=delimiter):
@@ -906,9 +833,9 @@ class EnforceDraftPrTest(unittest.TestCase):
     ) -> None:
         # bypass 経路の直接 witness: 宣言行残余の `--draft=false` は opaque
         # 領域内で hook から不可視だが gh の実引数としては有効なため、
-        # fallback 前のトークンにのみ挿入すると後着の false が勝ち非 draft
-        # PR が作られてしまう。未確定として deny することでこの bypass を
-        # 塞ぐ。
+        # fallback 前のトークンだけを見て `--draft` の付け直しを案内すると、
+        # 案内どおりに付けても後着の false が勝ち非 draft PR が作られてしまう。
+        # 未確定として deny することでこの bypass を塞ぐ。
         command = (
             'gh pr create --title "t" --body-file - <<E"OF" --draft=false'
             + NL
@@ -952,8 +879,7 @@ class EnforceDraftPrTest(unittest.TestCase):
         self,
     ) -> None:
         # fallback より前に separator (`;`) で完結した invocation があっても、
-        # 新契約では opaque fallback の deny が全体に優先し、完結済み
-        # invocation への ` --draft` 挿入は行わない。fallback 発動位置に
+        # opaque fallback の deny が全体に優先する。fallback 発動位置に
         # 依らず常に deny する契約 (H10a と対) の直接 witness。
         command = (
             'gh pr create --title "t" --body "b"; cat <<E"OF"'
@@ -967,7 +893,8 @@ class EnforceDraftPrTest(unittest.TestCase):
     def test_h24_supported_heredoc_declaration_tail_falsy_denied(self) -> None:
         # supported delimiter では宣言行の後続 flag はスキャナから可視であり
         # falsy 判定が働く (宣言行スキャンを heredoc 演算子で打ち切る誤実装は
-        # falsy を見逃して挿入し、実行時に後着 falsy が勝つ bypass になる)。
+        # falsy を見逃して `--draft` の付け直しを案内し、案内どおりに付けても
+        # 実行時に後着 falsy が勝つ bypass になる)。
         command = (
             'gh pr create --title "t" --body-file - <<EOF --draft=false'
             + NL
@@ -977,13 +904,14 @@ class EnforceDraftPrTest(unittest.TestCase):
         )
         self.assert_denied(command)
 
-    def test_h25_insertion_then_unsafe_fallback_denies_whole_command(
+    def test_h25_missing_draft_then_unsafe_fallback_denies_whole_command(
         self,
     ) -> None:
-        # 後続 invocation の引数領域内 fallback による deny は先行 invocation
-        # の書き換えより優先する。1 個目の rewrite を先に返して 2 個目の
-        # unsafe を無視する誤実装は fail する (H22 と同じく、fallback が
-        # どの位置で発動しても deny が全体に優先する契約の別 witness)。
+        # 後続 invocation の引数領域内で fallback が起きたら、先行 invocation
+        # の draft 指定の有無に依らず opaque fallback の理由で deny する。1 個目
+        # の判定だけで返して 2 個目の unsafe を無視する誤実装は fail する (H22
+        # と同じく、fallback がどの位置で発動しても deny が全体に優先する契約の
+        # 別 witness)。
         command = (
             'gh pr create --title "a" --body "b"; '
             'gh pr create --title "c" --body-file - <<E"OF"'
@@ -995,22 +923,24 @@ class EnforceDraftPrTest(unittest.TestCase):
         self.assert_denied(command)
 
     def test_h26_heredoc_marker_in_comment_ignored(self) -> None:
-        # コメント内の <<EOF を heredoc 登録する誤実装は 2 行目を本文扱いして不介入に
-        # なる。正しい実装は 2 行目の invocation を検出し、連結形式なので deny する。
+        # コメント内の <<EOF を heredoc 登録する誤実装は 2 行目を本文扱いする。
+        # 1 つ目の invocation は draft 指定済みで、後続行の invocation だけ draft 指定が
+        # 無い。本文や式の終わりを見逃す実装は後続行を見失い不介入になるため、正しい
+        # 実装 (deny) と区別できる。
         command = (
             'gh pr create --draft --title "t" --body "b" # see <<EOF usage'
             + NL
             + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_h27_quoted_newline_after_pending_heredoc_not_body_start(
         self,
     ) -> None:
         # heredoc pending 登録後も、quote 外の生改行までは宣言行の引数走査が
         # 継続する。quote 内改行を本文モード開始と誤認する実装は falsy を
-        # 本文扱いして見逃し、allow + 挿入を返して fail する (H24 と L10 の
-        # 合成 witness)。
+        # 本文扱いして見逃し、draft 指定が無いことだけを理由に deny して fail
+        # する (H24 と L10 の合成 witness)。
         command = (
             'gh pr create --body-file - <<EOF --title "multi'
             + NL
@@ -1064,14 +994,7 @@ class EnforceDraftPrTest(unittest.TestCase):
             + NL
             + "PR-BODY"
         )
-        expected = (
-            "gh pr create --draft --body-file - <<'PR-BODY'"
-            + NL
-            + body
-            + NL
-            + "PR-BODY"
-        )
-        self.assert_rewrite(command, expected)
+        self.assert_draft_required(command)
 
     def test_h31_foreign_hyphenated_heredoc_not_denied(self) -> None:
         # 粗フィルタを通る文字列が本文にあっても、literal delimiter を認識して
@@ -1090,44 +1013,53 @@ class EnforceDraftPrTest(unittest.TestCase):
     # ------------------------------------------------------------------
 
     def test_a01_dollar_double_paren_arithmetic(self) -> None:
-        # 算術式の `<<` を heredoc と誤認すると 2 行目が本文に隠れて不介入になる。正しい
-        # 実装は 2 行目の invocation を検出し、deny する (算術展開も単独形式に含めない)。
+        # 算術式の `<<` を heredoc と誤認すると 2 行目が本文扱いになる。
+        # 1 つ目の invocation は draft 指定済みで、後続行の invocation だけ draft 指定が
+        # 無い。本文や式の終わりを見逃す実装は後続行を見失い不介入になるため、正しい
+        # 実装 (deny) と区別できる。
         command = (
-            'gh pr create --draft --title $((x << 1)) --body "b"'
+            's=$((x << 1)); gh pr create --draft --title "t" --body "b"'
             + NL
             + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_a02_command_position_double_paren_arithmetic(self) -> None:
-        # `<< 2` を heredoc delimiter `2` として誤登録する実装では、2 行目が heredoc
-        # 本文扱いになり不介入になる。正しい実装は 2 行目の invocation を検出し、連結
-        # 形式なので deny する。
+        # `<< 2` を heredoc delimiter `2` として誤登録する実装では 2 行目が本文扱いになる。
+        # 1 つ目の invocation は draft 指定済みで、後続行の invocation だけ draft 指定が
+        # 無い。本文や式の終わりを見逃す実装は後続行を見失い不介入になるため、正しい
+        # 実装 (deny) と区別できる。
         command = (
             '(( n << 2 )); gh pr create --draft --title "t" --body "b"'
             + NL
             + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_a03_nested_parens_inside_arithmetic(self) -> None:
         # 最初の `))` で算術式を終了する深度非追跡実装では、残る `<< 1 ))` の `<< 1` を
-        # heredoc delimiter `1` として誤登録し、2 行目が本文に隠れて不介入になる。
+        # heredoc delimiter `1` として誤登録し、2 行目が本文扱いになる。
+        # 式は bash 実測で valid ($(( ((a+b)) << 1 )) は a=1, b=2 で 6)。
+        # 1 つ目の invocation は draft 指定済みで、後続行の invocation だけ draft 指定が
+        # 無い。本文や式の終わりを見逃す実装は後続行を見失い不介入になるため、正しい
+        # 実装 (deny) と区別できる。
         command = (
-            'gh pr create --draft --title $(( ((a+b)) << 1 )) --body "b"'
+            'v=$(( ((a+b)) << 1 )); gh pr create --draft --title "t" --body "b"'
             + NL
             + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_a04_arithmetic_heredoc_composite_trailing_invocation(
         self,
     ) -> None:
         # 算術式内の `<< 1` を heredoc delimiter `1` として誤登録する実装では、pending
-        # キューが `[1, EOF]` のまま崩れて実終端 `EOF` で本文が終わらず、最終行の
-        # invocation が隠れて不介入になる。正しい実装は最終行を検出して deny する。
+        # キューが `[1, EOF]` のまま崩れ、実終端 `EOF` 行で本文モードが解除されない。
+        # 1 つ目の invocation は draft 指定済みで、後続行の invocation だけ draft 指定が
+        # 無い。本文や式の終わりを見逃す実装は後続行を見失い不介入になるため、正しい
+        # 実装 (deny) と区別できる。
         command = (
-            "gh pr create --draft --title $(( (a+b) << 1 )) --body-file - <<'EOF'"
+            'v=$(( (a+b) << 1 )); gh pr create --draft --title "t" --body-file - <<EOF'
             + NL
             + "body; gh pr create fake"
             + NL
@@ -1135,50 +1067,35 @@ class EnforceDraftPrTest(unittest.TestCase):
             + NL
             + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     # ------------------------------------------------------------------
-    # グループ L: 行継続の原文保持と論理 token 値
+    # グループ L: 行継続と論理 token 値
     # ------------------------------------------------------------------
 
-    def test_l01_token_boundary_line_continuation_preserved(self) -> None:
+    def test_l01_token_boundary_line_continuation_detected(self) -> None:
         # `pr` の直後に空白を置いた「トークン間」の行継続。bash はこれを
         # `gh pr create` と等価に扱う (空白なしの `pr\<LF>create` は `prcreate`
         # に連結されるため invocation にならず、このテストの対象外)。
         command = "gh pr " + BS + NL + 'create --title "t" --body "b"'
-        expected = (
-            "gh pr " + BS + NL + 'create --draft --title "t" --body "b"'
-        )
-        self.assert_rewrite(command, expected)
+        self.assert_draft_required(command)
 
-    def test_l02_single_quote_backslash_newline_literal_preserved(self) -> None:
+    def test_l02_single_quote_backslash_newline_literal_detected(self) -> None:
         command = (
             'gh pr create --title "t" --body \'keep '
             + BS
             + NL
             + " literal'"
         )
-        expected = (
-            'gh pr create --draft --title "t" --body \'keep '
-            + BS
-            + NL
-            + " literal'"
-        )
-        self.assert_rewrite(command, expected)
+        self.assert_draft_required(command)
 
-    def test_l03_double_quote_backslash_newline_preserved(self) -> None:
+    def test_l03_double_quote_backslash_newline_detected(self) -> None:
         command = (
             'gh pr create --title "t" --body "wrapped ' + BS + NL + 'line"'
         )
-        expected = (
-            'gh pr create --draft --title "t" --body "wrapped '
-            + BS
-            + NL
-            + 'line"'
-        )
-        self.assert_rewrite(command, expected)
+        self.assert_draft_required(command)
 
-    def test_l04_quoted_heredoc_body_backslash_newline_preserved(self) -> None:
+    def test_l04_quoted_heredoc_body_backslash_newline_detected(self) -> None:
         command = (
             "gh pr create --title \"t\" --body-file - <<'EOF'"
             + NL
@@ -1189,23 +1106,14 @@ class EnforceDraftPrTest(unittest.TestCase):
             + NL
             + "EOF"
         )
-        expected = (
-            "gh pr create --draft --title \"t\" --body-file - <<'EOF'"
-            + NL
-            + "line with "
-            + BS
-            + NL
-            + "continuation"
-            + NL
-            + "EOF"
-        )
-        self.assert_rewrite(command, expected)
+        self.assert_draft_required(command)
 
     def test_l05_unquoted_heredoc_odd_backslash_defers_terminator(
         self,
     ) -> None:
-        # 奇数個の行末 backslash の直後行を terminator とする誤実装は、本文の
-        # invocation に挿入が要ると判定して deny する。正しい実装は不介入。
+        # 奇数個の行末 backslash の直後行を terminator とする誤実装は本文を誤読する。
+        # 実在の invocation は draft 指定済み。本文を誤読する実装は本文の invocation に
+        # draft 指定が無いと判定して deny するため、正しい実装 (不介入) と区別できる。
         command = (
             'gh pr create --draft --title "t" --body-file - <<EOF'
             + NL
@@ -1223,9 +1131,10 @@ class EnforceDraftPrTest(unittest.TestCase):
     def test_l06_quoted_heredoc_backslash_line_terminator_still_ends(
         self,
     ) -> None:
-        # quoted delimiter は行継続を処理しないため、`line1\` の直後の `EOF` で本文が
-        # 終わる。終端を見逃す実装は後続行を本文に隠して不介入になる。正しい実装は
-        # 後続行の invocation を検出し、連結形式なので deny する。
+        # quoted delimiter は行継続を処理しないため、`line1\` の直後の `EOF` で本文が終わる。
+        # 1 つ目の invocation は draft 指定済みで、後続行の invocation だけ draft 指定が
+        # 無い。本文や式の終わりを見逃す実装は後続行を見失い不介入になるため、正しい
+        # 実装 (deny) と区別できる。
         declarations = ("<<'EOF'", '<<"EOF"', "<<" + BS + "EOF")
         for declaration in declarations:
             with self.subTest(declaration=declaration):
@@ -1240,13 +1149,15 @@ class EnforceDraftPrTest(unittest.TestCase):
                     + NL
                     + ':; gh pr create --title "t2" --body "b2"'
                 )
-                self.assert_not_standalone_denied(command)
+                self.assert_draft_required(command)
 
     def test_l07_unquoted_heredoc_even_backslash_terminator_ends(
         self,
     ) -> None:
-        # 偶数個の行末 backslash の直後行は terminator として有効。終端を見逃す実装は
-        # 後続行を本文に隠して不介入になる。正しい実装は deny する。
+        # 偶数個の行末 backslash の直後行は terminator として有効。
+        # 1 つ目の invocation は draft 指定済みで、後続行の invocation だけ draft 指定が
+        # 無い。本文や式の終わりを見逃す実装は後続行を見失い不介入になるため、正しい
+        # 実装 (deny) と区別できる。
         command = (
             'gh pr create --draft --title "t" --body-file - <<EOF'
             + NL
@@ -1258,13 +1169,14 @@ class EnforceDraftPrTest(unittest.TestCase):
             + NL
             + ':; gh pr create --title "t2" --body "b2"'
         )
-        self.assert_not_standalone_denied(command)
+        self.assert_draft_required(command)
 
     def test_l08_line_continuation_in_heredoc_declaration(self) -> None:
         # bash 実測 (5.2.21): 行継続で結合された論理行上の `EOF` トークンは terminator
         # ではなくコマンド引数となり、本文は論理行終端 (実改行) から始まる。エスケープ
-        # 改行を本文モード開始と誤認する実装は 2 行目 `EOF` を terminator と誤認し、本文の
-        # invocation に挿入が要ると判定して deny する。正しい実装は不介入。
+        # 改行を本文モード開始と誤認する実装は 2 行目 `EOF` を terminator と誤認する。
+        # 実在の invocation は draft 指定済み。本文を誤読する実装は本文の invocation に
+        # draft 指定が無いと判定して deny するため、正しい実装 (不介入) と区別できる。
         command = (
             'gh pr create --draft --title "t" --body-file - <<EOF '
             + BS
@@ -1316,299 +1228,58 @@ class EnforceDraftPrTest(unittest.TestCase):
         for body in bodies:
             with self.subTest(body=body):
                 command = 'gh pr create --body "' + body + '"'
-                expected = 'gh pr create --draft --body "' + body + '"'
-                self.assert_rewrite(command, expected)
+                self.assert_draft_required(command)
 
     # ------------------------------------------------------------------
-    # グループ B: 末尾 LF を含むバイト保持契約
+    # グループ B: 末尾 LF を含む入力
     # ------------------------------------------------------------------
 
-    def test_b01_trailing_newline_preserved(self) -> None:
-        # 修正前実装は `COMMAND=$(... | jq -r ...)` の `$()` が末尾改行を trim するため、
-        # 単純な末尾 LF (直前が backslash でない) は復元されず fail する。「挿入以外は
-        # 1 バイトも変更しない」契約は末尾 LF を含む。
+    def test_b01_trailing_newline_detected(self) -> None:
+        # #567 より前は、書き換え後のコマンドが末尾 LF を保つことを確かめていた。
+        # 現在は、末尾 LF があっても対象 invocation を検出することを確かめる。
         command = 'gh pr create --title "t" --body "b"' + NL
-        expected = 'gh pr create --draft --title "t" --body "b"' + NL
-        self.assert_rewrite(command, expected)
+        self.assert_draft_required(command)
 
-    def test_b02_multiple_trailing_newlines_preserved(self) -> None:
+    def test_b02_multiple_trailing_newlines_detected(self) -> None:
         command = 'gh pr create --title "t" --body "b"' + NL + NL
-        expected = 'gh pr create --draft --title "t" --body "b"' + NL + NL
-        self.assert_rewrite(command, expected)
+        self.assert_draft_required(command)
 
     # ------------------------------------------------------------------
-    # グループ T: 単独形式 (#567)
+    # グループ T: allow を返さない契約 (#567)
     # ------------------------------------------------------------------
 
-    def test_t01_cat_heredoc_substitution_denied(self) -> None:
-        # quote 付き delimiter の heredoc を cat に渡すだけの置換も、コマンド置換の中の
-        # heredoc の終端が shell によって異なる (bash は `EOF)` の行でも置換を閉じる) ため、
-        # 単独形式に含めない。
-        declarations = ("<<'EOF'", '<<"EOF"', "<<" + BS + "EOF", "<< 'EOF'", "<<-'EOF'")
-        for declaration in declarations:
-            with self.subTest(declaration=declaration):
-                body = "$(cat " + declaration + NL + "line" + NL + "EOF" + NL + ")"
-                command = 'gh pr create --title "t" --body "' + body + '"'
-                self.assert_not_standalone_denied(command)
-
-    def test_t03_quoted_stdin_heredoc_allowed(self) -> None:
-        declarations = ("<<'EOF'", '<<"EOF"', "<<" + BS + "EOF", "<<-'EOF'")
-        for declaration in declarations:
-            with self.subTest(declaration=declaration):
-                command = (
-                    'gh pr create --title "t" --body-file - '
-                    + declaration
-                    + NL
-                    + "body; gh pr create fake && rm -rf x"
-                    + NL
-                    + "EOF"
-                )
-                expected = command.replace(
-                    "gh pr create --title", "gh pr create --draft --title", 1
-                )
-                self.assert_rewrite(command, expected)
-
-    def test_t04_fd_duplication_and_dev_null_redirections_allowed(self) -> None:
-        redirections = (
-            "2>&1",
-            ">&2",
-            "1>&2",
-            "0<&3",
-            ">/dev/null",
-            "2>/dev/null",
-            "> /dev/null",
-            ">>/dev/null",
-            "&>/dev/null",
-            "&>>/dev/null",
-            ">&/dev/null",
-            "2>/dev/null 1>&2",
-        )
-        for redirection in redirections:
-            with self.subTest(redirection=redirection):
-                command = f'gh pr create --title "t" --body "b" {redirection}'
-                expected = f'gh pr create --draft --title "t" --body "b" {redirection}'
-                self.assert_rewrite(command, expected)
-
-    def test_t05_comments_are_not_commands(self) -> None:
+    def test_t01_chained_and_substituted_commands_are_denied_not_allowed(self) -> None:
+        # 書き換えて allow を返すと、連結した処理やコマンド置換まで許可の確認なしに
+        # 実行されうる。draft 指定の無い invocation を含むコマンドは、形に依らず deny する。
         commands = (
-            'gh pr create --title "t" --body "b" # trailing comment; rm -rf x',
-            "# first" + NL + "# second" + NL + 'gh pr create --title "t" --body "b"',
-        )
-        for command in commands:
-            with self.subTest(command=command):
-                expected = command.replace(
-                    "gh pr create --title", "gh pr create --draft --title", 1
-                )
-                self.assert_rewrite(command, expected)
-
-    def test_t06_simple_variable_references_allowed(self) -> None:
-        commands = (
-            'gh pr create --title "$TITLE" --body "${BODY}"',
-            "gh pr create --title $TITLE --body ${BODY}",
-            'gh pr create --title "price $5 and $" --body "b"',
-        )
-        for command in commands:
-            with self.subTest(command=command):
-                expected = command.replace(
-                    "gh pr create --title", "gh pr create --draft --title", 1
-                )
-                self.assert_rewrite(command, expected)
-
-    def test_t07_single_cd_prefix_allowed(self) -> None:
-        commands = (
-            'cd /abs/path && gh pr create --title "t" --body "b"',
-            "cd 'dir with space' && gh pr create --title t --body b",
-            'cd "$HOME/repo" && gh pr create --title t --body b',
-        )
-        for command in commands:
-            with self.subTest(command=command):
-                expected = command.replace(
-                    "gh pr create --title", "gh pr create --draft --title", 1
-                )
-                self.assert_rewrite(command, expected)
-
-    def test_t10_chained_commands_denied(self) -> None:
-        commands = (
-            'gh pr create --title "t" --body "b"; echo done',
             'gh pr create --title "t" --body "b" && echo done',
-            'gh pr create --title "t" --body "b" || echo failed',
-            'gh pr create --title "t" --body "b" | cat',
-            'gh pr create --title "t" --body "b" |& cat',
-            'gh pr create --title "t" --body "b" &',
-            'echo start && gh pr create --title "t" --body "b"',
-            'gh pr create --title "t" --body "b"' + NL + "echo done",
-        )
-        for command in commands:
-            with self.subTest(command=command):
-                self.assert_not_standalone_denied(command)
-
-    def test_t11_command_substitution_denied(self) -> None:
-        commands = (
             'gh pr create --title "t" --body "$(echo x)"',
-            'gh pr create --title "t" --body "`echo x`"',
-            "gh pr create --title $(date) --body b",
-            "TOKEN=$(gh auth token) gh pr create --title t --body b",
-            'GH_TOKEN="`cat token`" gh pr create --title t --body b',
-            'gh pr create --title "${T:-$(date)}" --body b',
-            "gh pr create --title $(( $(echo 1) + 1 )) --body b",
-            "gh pr create --title t --body \"$(cat notes.md)\"",
-            "gh pr create --title t --body \"$(cat -n <<'EOF'" + NL + "b" + NL + "EOF" + NL + ")\"",
-            "gh pr create --title t --body \"$(cat <<'EOF'" + NL + "b" + NL + "EOF" + NL + "rm -rf x" + NL + ")\"",
-            "gh pr create --title t --body \"$(cat <<EOF" + NL + "b $(id)" + NL + "EOF" + NL + ")\"",
-            "gh pr create --title t --body \"$(printf '%s' b)\"",
+            "gh pr create --title t --body b <" + BS + NL + "<<'EOF'" + NL + "echo EXTRA" + NL + "EOF",
+            "cd repo && gh pr create --title t --body b",
         )
         for command in commands:
             with self.subTest(command=command):
-                self.assert_not_standalone_denied(command)
+                self.assert_draft_required(command)
 
-    def test_t12_process_substitution_and_subshell_denied(self) -> None:
-        commands = (
-            "gh pr create --title t --body-file <(printf body)",
-            "gh pr create --title t --body b > >(cat)",
-            '(echo hi); gh pr create --title "t" --body "b"',
-        )
-        for command in commands:
-            with self.subTest(command=command):
-                self.assert_not_standalone_denied(command)
-
-    def test_t13_file_redirections_and_unquoted_heredoc_denied(self) -> None:
-        commands = (
-            'gh pr create --title "t" --body "b" > out.log',
-            'gh pr create --title "t" --body "b" 2> err.log',
-            'gh pr create --title "t" --body "b" >> out.log',
-            'gh pr create --title "t" --body "b" &> out.log',
-            'gh pr create --title "t" --body "b" >&out.log',
-            'gh pr create --title "t" --body "b" >| out.log',
-            'gh pr create --title "t" --body-file - < body.md',
-            'gh pr create --title "t" --body-file - <<< "body"',
-            'gh pr create --title "t" --body "b" 2>&-',
-            'gh pr create --title "t" --body-file - <<EOF' + NL + "body" + NL + "EOF",
-        )
-        for command in commands:
-            with self.subTest(command=command):
-                self.assert_not_standalone_denied(command)
-
-    def test_t14_cd_prefix_violations_denied(self) -> None:
-        commands = (
-            'cd repo; gh pr create --title "t" --body "b"',
-            'cd repo || gh pr create --title "t" --body "b"',
-            'cd a b && gh pr create --title "t" --body "b"',
-            'cd && gh pr create --title "t" --body "b"',
-            'cd repo && cd sub && gh pr create --title "t" --body "b"',
-            'cd "$(mktemp -d)" && gh pr create --title "t" --body "b"',
-            'pushd repo && gh pr create --title "t" --body "b"',
-            'cd repo >/dev/null && gh pr create --title "t" --body "b"',
-            "cd repo <<'EOF' && gh pr create --title t --body b" + NL + "x" + NL + "EOF",
-            "cd \"$(cat <<'EOF'" + NL + "/tmp" + NL + "EOF" + NL + ')" && gh pr create --title t --body b',
-            '"cd" repo && gh pr create --title "t" --body "b"',
-        )
-        for command in commands:
-            with self.subTest(command=command):
-                self.assert_not_standalone_denied(command)
-
-    def test_t15_line_starting_with_redirection_is_a_command(self) -> None:
-        # 改行で始まる行は、先頭が redirect / IO number でもコマンドとして数える。
-        for line in (">/dev/null echo hi", "2>/dev/null echo hi", "2>&1 echo hi"):
-            with self.subTest(line=line):
-                command = 'gh pr create --title "t" --body "b"' + NL + line
-                self.assert_not_standalone_denied(command)
-
-    def test_t16_parameter_operators_and_arithmetic_denied(self) -> None:
-        commands = (
-            'gh pr create --title "${T:-x}" --body b',
-            'gh pr create --title "${T@P}" --body b',
-            "gh pr create --title \"${T:-'$(id)'}\" --body b",
-            'gh pr create --title "${T:=a[1]}" --body "$((T))"',
-            "gh pr create --title $((1 + 2)) --body b",
-            'gh pr create --title "v$((x))" --body b',
-            "gh pr create --title $[1 + 2] --body b",
-            'gh pr create --title "$((echo hi) )" --body b',
-            # `$` と開き記号の間の行継続は bash が先に取り除く。
-            'gh pr create --title "$' + BS + NL + '(id)" --body b',
-            "gh pr create --title $" + BS + NL + "(id) --body b",
-            'gh pr create --title "$' + BS + NL + '{T:-x}" --body b',
-            "gh pr create --title $" + BS + NL + "'a" + BS + "'b' --body b; rm -rf x",
-        )
-        for command in commands:
-            with self.subTest(command=command):
-                self.assert_not_standalone_denied(command)
-
-    def test_t17_ansi_c_quoting_denied(self) -> None:
-        # scanner は ANSI-C quoting の backslash escape を解釈しないため、閉じ quote を
-        # 誤って後続の区切り演算子を見失いうる。`$'...'` を含むコマンドは deny する。
-        commands = (
-            "gh pr create --title $'a" + BS + "'b' --body b; rm -rf x",
-            "gh pr create --title $'x' --body b",
-        )
-        for command in commands:
-            with self.subTest(command=command):
-                self.assert_not_standalone_denied(command)
-
-    def test_t18_command_word_must_be_literal_gh(self) -> None:
-        commands = (
-            "/usr/bin/gh pr create --title t --body b",
-            "./gh pr create --title t --body b",
-            "$X/gh pr create --title t --body b",
-            '"gh" pr create --title t --body b',
-            # コマンド置換は、cat に heredoc を渡すだけの形でも単独形式に含めない。
-            "gh pr create --title t --body $(cat <<'EOF'" + NL + "b" + NL + "EOF" + NL + ")",
-        )
-        for command in commands:
-            with self.subTest(command=command):
-                self.assert_not_standalone_denied(command)
-
-    def test_t19_env_prefix_allowlist(self) -> None:
-        allowed = (
-            "GH_TOKEN=abc gh pr create --title t --body b",
-            "GH_HOST=example.com GH_REPO='o/r' gh pr create --title t --body b",
-            'GITHUB_TOKEN="abc" GH_ENTERPRISE_TOKEN=x GITHUB_ENTERPRISE_TOKEN=y '
-            "gh pr create --title t --body b",
-        )
-        for command in allowed:
-            with self.subTest(command=command):
-                expected = command.replace("gh pr create", "gh pr create --draft", 1)
-                self.assert_rewrite(command, expected)
-        denied = (
-            "GIT_CONFIG_PARAMETERS=x gh pr create --title t --body b",
-            "LD_PRELOAD=/tmp/x.so gh pr create --title t --body b",
-            "FOO=bar gh pr create --title t --body b",
-            "GH_TOKEN=$TOKEN gh pr create --title t --body b",
-            "GH_TOKEN=\"$(cat <<'EOF'" + NL + "t" + NL + "EOF" + NL + ')" gh pr create --title t --body b',
-        )
-        for command in denied:
-            with self.subTest(command=command):
-                self.assert_not_standalone_denied(command)
-
-    def test_t19b_trailing_separator_denied(self) -> None:
-        # 区切り演算子は `cd <dir> &&` の `&&` 以外を単独形式に含めない (末尾の `;` / `&` も)。
-        commands = (
-            'gh pr create --title "t" --body "b";',
-            'gh pr create --title "t" --body "b"; # done',
-        )
-        for command in commands:
-            with self.subTest(command=command):
-                self.assert_not_standalone_denied(command)
-
-    def test_t20_already_draft_chained_command_not_intervened(self) -> None:
-        # 挿入が不要なコマンドは allow を返さないため、連結形式でも不介入のまま
-        # (通常の許可フローに委ねる)。
+    def test_t02_draft_specified_command_is_not_intervened(self) -> None:
+        # draft 指定済みのコマンドは、連結形式でも不介入のまま (通常の許可フローに委ねる)。
         commands = (
             'gh pr create --draft --title "t" --body "b" && echo done',
             'gh pr create -d --title "t" --body "$(echo x)"',
-            'echo start; gh pr create --draft --title "t" --body "b" > out.log',
         )
         for command in commands:
             with self.subTest(command=command):
                 self.assert_no_intervention(command)
 
-    def test_t21_explicit_non_draft_keeps_its_deny_reason(self) -> None:
-        # 明示的な非 draft は、連結形式でも単独形式違反ではなく従来の理由で deny する。
-        command = 'gh pr create --draft=false --title "t" --body "b"; echo done'
-        returncode, stdout = run_hook(command)
-        self.assertEqual(returncode, 0, stdout)
-        hook_output = json.loads(stdout)["hookSpecificOutput"]
-        self.assertEqual(hook_output["permissionDecision"], "deny", stdout)
-        self.assertIn("--draft=false", hook_output["permissionDecisionReason"], stdout)
+    def test_t03_explicit_non_draft_keeps_its_deny_reason(self) -> None:
+        # 明示的な非 draft は、draft 付け直しの案内ではなく従来の理由で deny する。
+        commands = (
+            'gh pr create --draft=false --title "t" --body "b"',
+            'gh pr create --title "t" --body "b"; gh pr create --draft=false --title "t2" --body "b2"',
+        )
+        for command in commands:
+            with self.subTest(command=command):
+                self.assert_denied(command)
 
     # ------------------------------------------------------------------
     # グループ P: 入力パターン別の性能契約
@@ -1617,53 +1288,27 @@ class EnforceDraftPrTest(unittest.TestCase):
     def test_p01_fifty_kb_quoted_body_performance(self) -> None:
         body = "a" * 50_000
         command = f'gh pr create --title "t" --body "{body}"'
-        expected = f'gh pr create --draft --title "t" --body "{body}"'
         start = time.monotonic()
-        returncode, stdout = run_hook(command)
+        self.assert_draft_required(command)
         elapsed = time.monotonic() - start
-        self.assertEqual(returncode, 0, stdout)
-        payload = json.loads(stdout)
-        hook_output = payload["hookSpecificOutput"]
-        self.assertEqual(hook_output["permissionDecision"], "allow", stdout)
-        self.assertEqual(
-            hook_output["updatedInput"]["command"], expected, stdout
-        )
         self.assertLess(elapsed, 5.0)
 
     def test_p02_backslash_dense_twenty_kb_performance(self) -> None:
         body = (BS + "a") * 10_000
         command = f'gh pr create --title "t" --body "{body}"'
-        expected = f'gh pr create --draft --title "t" --body "{body}"'
         start = time.monotonic()
-        returncode, stdout = run_hook(command)
+        self.assert_draft_required(command)
         elapsed = time.monotonic() - start
-        self.assertEqual(returncode, 0, stdout)
-        payload = json.loads(stdout)
-        hook_output = payload["hookSpecificOutput"]
-        self.assertEqual(hook_output["permissionDecision"], "allow", stdout)
-        self.assertEqual(
-            hook_output["updatedInput"]["command"], expected, stdout
-        )
         self.assertLess(elapsed, 5.0)
 
     def test_p03_line_dense_fifty_kb_heredoc_performance(self) -> None:
         # heredoc 本文を行ごとに処理する際、各行で残り全文を substring 化すると
         # 行数に対して O(n^2) へ劣化する。短い行を多数含む 50KB body で固定する。
         body = ("x" + NL) * 25_000
-        command = "gh pr create --body-file - <<'EOF'" + NL + body + "EOF" + NL
-        expected = (
-            "gh pr create --draft --body-file - <<'EOF'" + NL + body + "EOF" + NL
-        )
+        command = "gh pr create --body-file - <<EOF" + NL + body + "EOF" + NL
         start = time.monotonic()
-        returncode, stdout = run_hook(command)
+        self.assert_draft_required(command)
         elapsed = time.monotonic() - start
-        self.assertEqual(returncode, 0, stdout)
-        payload = json.loads(stdout)
-        hook_output = payload["hookSpecificOutput"]
-        self.assertEqual(hook_output["permissionDecision"], "allow", stdout)
-        self.assertEqual(
-            hook_output["updatedInput"]["command"], expected, stdout
-        )
         self.assertLess(elapsed, 5.0)
 
     def test_p04_continuation_dense_fifty_kb_performance(self) -> None:
@@ -1671,17 +1316,9 @@ class EnforceDraftPrTest(unittest.TestCase):
         # raw 約 50KB の double-quoted body で区間配列の 1 回連結を固定する。
         body = ("a" + BS + NL) * 16_667
         command = f'gh pr create --title "t" --body "{body}"'
-        expected = f'gh pr create --draft --title "t" --body "{body}"'
         start = time.monotonic()
-        returncode, stdout = run_hook(command)
+        self.assert_draft_required(command)
         elapsed = time.monotonic() - start
-        self.assertEqual(returncode, 0, stdout)
-        payload = json.loads(stdout)
-        hook_output = payload["hookSpecificOutput"]
-        self.assertEqual(hook_output["permissionDecision"], "allow", stdout)
-        self.assertEqual(
-            hook_output["updatedInput"]["command"], expected, stdout
-        )
         self.assertLess(elapsed, 5.0)
 
 

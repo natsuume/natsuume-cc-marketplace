@@ -252,7 +252,7 @@ HISTORY_NARRATIVE_WORDS = ("以前は", "かつては", "#398")
 # 4 箇所 (plugin.json / marketplace.json / 直下 README の一覧テーブル /
 # plugin README の `## バージョン` 節) で一致させる version。
 EXPECTED_PLUGIN_VERSIONS: dict[str, str] = {
-    "git-guardrails": "0.7.6",
+    "git-guardrails": "0.7.7",
     "enforce-draft-pr": "1.0.0",
     "auto-lint-check": "0.8.4",
     "pre-push-review": "7.1.2",

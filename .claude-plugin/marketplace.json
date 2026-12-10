@@ -17,13 +17,13 @@
       "name": "git-guardrails",
       "source": "./plugins/git-guardrails",
       "description": "既定ブランチへの直接 commit / push を禁止する",
-      "version": "0.7.6",
+      "version": "0.7.7",
       "keywords": ["git", "workflow", "github-flow", "rebase", "default-branch-protection"]
     },
     {
       "name": "enforce-draft-pr",
       "source": "./plugins/enforce-draft-pr",
-      "description": "gh pr create に --draft を自動付与する",
+      "description": "--draft の無い gh pr create を拒否する",
       "version": "1.0.0",
       "keywords": ["git", "pr", "draft", "github", "github-flow"]
     },
