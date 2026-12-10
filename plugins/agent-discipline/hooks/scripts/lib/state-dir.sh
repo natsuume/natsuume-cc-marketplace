@@ -6,6 +6,8 @@
 # マーカーを置かれて配送を止められたり、マーカーの一時ファイルの位置に置かれたリンクを辿って
 # 実行ユーザーのファイルを書き換えられたりする (#574)。そのため、次をすべて満たすディレクトリ
 # だけをマーカーに使う。満たさないときにどう振る舞うかは呼び出し側が決める。
+# 実行ユーザーが所有し、グループやその他のユーザーが書き込めるディレクトリは、旧版 (7.0.0) が
+# umask のままの権限で作ったものでありうるため、700 に絞り直してから確かめる。
 #
 #   - symlink ではないディレクトリである
 #   - 実行ユーザーが所有している (`[ -O ]`)
@@ -15,14 +17,25 @@
 # (その他の書込) で見る。GNU / BSD で書式が異なる `stat` や `find -perm` は使わない
 # (macOS の bash 3.2 と、外部コマンドを限った環境のテストでも動かすため)。
 
-# agent_discipline_state_dir_trusted DIR
-#   DIR が上記をすべて満たすときだけ 0 を返す。DIR が無いときは 1 を返す。
-agent_discipline_state_dir_trusted() {
-  local dir="$1" listing perms
-  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] || return 1
-  listing=$(ls -ld "$dir" 2>/dev/null) || return 1
+# _agent_discipline_state_dir_private DIR
+#   DIR のグループとその他のユーザーが書き込めないときだけ 0 を返す。
+_agent_discipline_state_dir_private() {
+  local listing perms
+  listing=$(ls -ld "$1" 2>/dev/null) || return 1
   perms=${listing%% *}
   [ "${perms:5:1}" != "w" ] && [ "${perms:8:1}" != "w" ]
+}
+
+# agent_discipline_state_dir_trusted DIR
+#   DIR が上記をすべて満たすときだけ 0 を返す。DIR が無いときは 1 を返す。
+#   実行ユーザーが所有するディレクトリが書込可能なら、700 に絞り直してから確かめる。
+agent_discipline_state_dir_trusted() {
+  local dir="$1"
+  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] || return 1
+  if ! _agent_discipline_state_dir_private "$dir"; then
+    chmod 700 "$dir" 2>/dev/null || return 1
+  fi
+  _agent_discipline_state_dir_private "$dir"
 }
 
 # agent_discipline_prepare_state_dir DIR
