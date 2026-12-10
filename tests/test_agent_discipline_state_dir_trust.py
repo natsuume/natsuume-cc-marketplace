@@ -24,7 +24,9 @@ agent-discipline の hook は、配送済みマーカーを ``${TMPDIR:-/tmp}`` 
 
 新しく作るディレクトリは、実行ユーザーだけが読み書きできる権限 (700) にする。実行ユーザーが
 所有し、グループやその他のユーザーが書き込めるディレクトリ (旧版が umask のまま作ったもの) は、
-700 に絞り直してから使う。他のユーザーが所有するディレクトリは root 権限なしには作れないため、
+700 に絞り直してから使う。絞り直したときは、書き込めた間に他のユーザーが置いたかもしれない
+中身 (symlink と、実行ユーザーが所有していないエントリ) を消す。他のユーザーが所有するディレクトリは
+root 権限なしには作れないため、
 テストでは symlink のディレクトリで、信頼できないディレクトリを使わないことを確かめる。
 """
 
@@ -158,6 +160,19 @@ class StateDirTrustTest(unittest.TestCase):
         self.assert_private(state_dir)
         self.assertTrue((state_dir / f"delivered-auto-{SESSION_ID}").is_file())
         self.assertEqual("", self.auto_prompt())
+
+    def test_tightening_removes_symlinks_left_in_the_dir(self) -> None:
+        # 書き込めた間に置かれたリンクを辿って、実行ユーザーのファイルを書き換えないため。
+        state_dir = self.tmpdir / STATE_DIR_NAME
+        state_dir.mkdir()
+        state_dir.chmod(0o777)
+        victim = self.temp / "victim.txt"
+        victim.write_text("keep\n", encoding="utf-8")
+        planted = state_dir / f"delivered-auto-{SESSION_ID}.tmp.planted"
+        planted.symlink_to(victim)
+        self.assertIn("additionalContext", self.auto_prompt())
+        self.assertFalse(planted.is_symlink())
+        self.assertEqual("keep\n", victim.read_text(encoding="utf-8"))
 
     def test_own_writable_state_dir_markers_are_removed_on_session_start(self) -> None:
         state_dir = self.tmpdir / STATE_DIR_NAME
