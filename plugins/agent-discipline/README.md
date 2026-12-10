@@ -119,7 +119,10 @@ claude plugin install agent-discipline@natsuume-plugins
 **動作**:
 
 - 入力 JSON から `permission_mode` を読み取り、`"auto"` のときだけ `additionalContext` を出力する
-- session ごとに 1 回だけ配送する。出力 JSON の生成に成功した後で配送済みマーカー `${TMPDIR:-/tmp}/agent-discipline-state/delivered-auto-<session_id>` を書き、マーカーがあれば何も出力しない。マーカーは auto 以外のプロンプトで削除し (auto へ戻したときに再配送する)、`inject-always.sh` も `SessionStart` (`compact` / `clear` / `resume` を含む) のたびに削除する。`session_id` が無い入力と `agent_id` 付きの入力 (subagent 経路) ではマーカーを使わず毎回配送する
+- session ごとに 1 回だけ配送する
+  - 出力 JSON の生成に成功した後で配送済みマーカー `${TMPDIR:-/tmp}/agent-discipline-state/delivered-auto-<session_id>` を書き、マーカーがあれば何も出力しない
+  - マーカーは auto 以外のプロンプトで削除する (auto へ戻したときに再配送するため)。`inject-always.sh` も `SessionStart` (`compact` / `clear` / `resume` を含む) のたびに削除する
+  - `session_id` が無い入力と `agent_id` 付きの入力 (subagent 経路) では、マーカーを使わず毎回配送する
 - 正規化ロジックは `hooks/scripts/lib/permission-mode.sh` を `check-uncommitted-on-session-start.sh` と共有し、2 経路の判定 drift を防ぐ
 - `hook_event_name` を入力からそのまま読み取り `hookSpecificOutput.hookEventName` に同じ値を設定
 - `jq` 不在 / 不正 JSON 入力ではすべて無音 `exit 0` (フェイルセーフ)
@@ -127,7 +130,7 @@ claude plugin install agent-discipline@natsuume-plugins
 **なぜ `UserPromptSubmit` か (SessionStart ではなく)**:
 
 - `permission_mode` の動的判定が必要。 ユーザは session 中に `/permissions` 等で auto を on/off できるが、 SessionStart は session 開始時の値しか見えない。 `UserPromptSubmit` は毎ターン input に最新の `permission_mode` が乗る
-- after 系の自走方針は auto の間 session ごとに 1 回だけ配送し、配送済みマーカーで再注入を抑える。マーカーは auto 以外のプロンプトと `SessionStart` (`compact` / `clear` / `resume` を含む) で消え、次の auto のプロンプトで再配送する
+- auto 以外から auto に戻したときに方針を配送し直すには、プロンプトごとに `permission_mode` を見る必要がある。auto の間の再注入は、配送済みマーカーで session ごとに 1 回に抑える
 
 **注入内容の要約**:
 
