@@ -40,12 +40,14 @@
 # - jq 不在
 # - stdin が不正 JSON / hook_event_name が空 / 未対応 event
 # - UserPromptSubmit で session_id が空、または sanitize 後に空
-# - state directory / 配送済み集合の atomic 書込に失敗
+# - UserPromptSubmit で、state directory を作れない、実行ユーザーだけのものでない
+#   (lib/state-dir.sh、#574)、または配送済み集合の atomic 書込に失敗
 # - hooks/prompts/temporary/ ディレクトリ不在
 # - temporary/*.md が 0 件、連結結果が空、または全件配送済み
 #
-# SessionStart で session_id が空 (または sanitize 後に空) の場合は、配送済み集合を記録
-# せず (marker 無しで) 全件を注入する。
+# SessionStart で session_id が空 (または sanitize 後に空) の場合と、state directory を
+# 作れないか実行ユーザーだけのものでない場合は、配送済み集合を記録せず (marker 無しで)
+# 全件を注入する。
 # UserPromptSubmit は marker が無いと再送を防げないため、同じ条件では配送しない。正常な
 # hook input では session_id があり、配送済み集合の atomic 書込に成功した後にのみ出力する。
 

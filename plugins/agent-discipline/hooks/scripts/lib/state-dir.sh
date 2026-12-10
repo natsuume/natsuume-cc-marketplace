@@ -20,7 +20,7 @@
 # 実行ユーザーが所有し、グループやその他のユーザーが書き込めるディレクトリは、旧版 (7.0.0) が
 # umask のままの権限で作ったものでありうる。書き込めた間に他のユーザーが置いたかもしれない中身
 # (symlink や、実行ユーザーのファイルへの hardlink など) は 1 つずつ見ても信頼できないため、
-# ディレクトリごと退けて 700 で作り直す。中にあった自分のマーカーも失うが、1 回多く配送される
+# ディレクトリごと退けて 700 で作り直す。中にあった自分のマーカーも失うが、多く配送される
 # だけで済む。退けるのは移動 (rename) なので、途中で止まっても古い中身を信頼することはない。
 
 # _agent_discipline_state_dir_status DIR
@@ -40,18 +40,25 @@ _agent_discipline_state_dir_status() {
 }
 
 # _agent_discipline_state_dir_recreate DIR
-#   DIR を、mktemp -d で作った実行ユーザー専用のディレクトリの中へ移して退け、DIR を 700 で
-#   作り直す。退けたものは消せる範囲で消す (他のユーザーのディレクトリ等が残っても DIR には
-#   影響しない)。作り直せなければ 1 を返す。
+#   DIR がまだ「実行ユーザーが所有する書込可能なディレクトリ」なら、mktemp -d で作った実行
+#   ユーザー専用のディレクトリの中へ移して退け、DIR を 700 で作り直す。同じプロンプトで並行に
+#   走る hook が先に作り直していれば何もしない (作り直したばかりのディレクトリとその中の
+#   マーカーを退けないため)。退けたものは 700 にして他のユーザーが書き足せないようにしてから、
+#   消せる範囲で消す。結果は呼び出し側が状態を確かめ直して判断する (mkdir が並行する hook
+#   との競合で失敗しても、作り直されていれば使える)。退けられなければ 1 を返す。
 _agent_discipline_state_dir_recreate() {
   local dir="$1" aside
+  _agent_discipline_state_dir_status "$dir"
+  [ "$?" -eq 2 ] || return 0
   aside=$(mktemp -d "$dir.discarded.XXXXXX" 2>/dev/null) || return 1
   if ! mv "$dir" "$aside/old" 2>/dev/null; then
     rmdir "$aside" 2>/dev/null
     return 1
   fi
+  chmod 700 "$aside/old" 2>/dev/null
   rm -rf "$aside" 2>/dev/null
   mkdir -m 700 "$dir" 2>/dev/null
+  return 0
 }
 
 # agent_discipline_state_dir_trusted DIR

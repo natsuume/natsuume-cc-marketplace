@@ -19,7 +19,8 @@
 # ## 配送済みマーカー
 #
 # マーカー `${TMPDIR:-/tmp}/agent-discipline-state/delivered-rules-<n>-<session_id>` が
-# 存在すれば即 exit 0 (毎プロンプトのオーバーヘッドをファイル存在チェック 1 回に抑える)。
+# 存在すれば即 exit 0 (毎プロンプトのオーバーヘッドを、ディレクトリの確認 (ls 1 回) と
+# ファイル存在チェックに抑える)。
 # マーカー不在時は always-<n>.md の本文 (先頭の保守者向け HTML コメントと直後の空行を除く。
 # lib/prompt-body.sh) を配送し、マーカーを書く。マーカーは
 # inject-always.sh が SessionStart のたびに削除する。
