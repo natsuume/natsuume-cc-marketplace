@@ -201,16 +201,23 @@ class AgentDisciplineTemporaryRulesTest(unittest.TestCase):
             "cwd": str(ROOT),
         }
 
-        for mode, should_emit in (
-            ("auto", True),
-            ("default", False),
-            ("plan", False),
-            ("acceptEdits", False),
-            ("bypassPermissions", False),
-        ):
-            with self.subTest(mode=mode):
-                result = self.run_hook(INJECT_AUTO, {**base_payload, "permission_mode": mode})
-                self.assertEqual(should_emit, bool(result.stdout.strip()), result.stderr)
+        # inject-auto.sh は配送済みマーカーを TMPDIR 配下に書くため、実環境の TMPDIR を
+        # 汚さず、前回の実行で残ったマーカーにも左右されないよう TMPDIR を隔離する。
+        with tempfile.TemporaryDirectory() as tempdir:
+            for mode, should_emit in (
+                ("auto", True),
+                ("default", False),
+                ("plan", False),
+                ("acceptEdits", False),
+                ("bypassPermissions", False),
+            ):
+                with self.subTest(mode=mode):
+                    result = self.run_hook(
+                        INJECT_AUTO,
+                        {**base_payload, "permission_mode": mode},
+                        env={"TMPDIR": tempdir},
+                    )
+                    self.assertEqual(should_emit, bool(result.stdout.strip()), result.stderr)
 
     def test_uncommitted_check_emits_only_for_claude_auto(self) -> None:
         with tempfile.TemporaryDirectory() as repository, tempfile.TemporaryDirectory() as tempdir:
