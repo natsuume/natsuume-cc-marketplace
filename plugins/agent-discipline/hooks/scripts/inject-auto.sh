@@ -15,6 +15,8 @@
 #   - inject-always.sh が SessionStart (compact / clear / resume を含む) のたびに削除する
 # session_id が無い・sanitize 後に空の入力と、agent_id 付きの入力 (subagent 経路。session_id は
 # 親 session と同じ値になりうる) ではマーカーを読み書き・削除せず、従来どおり毎回注入する。
+# マーカーを置くディレクトリが実行ユーザーだけのものでないとき (lib/state-dir.sh、#574) も、
+# マーカーを使わず毎回注入する。
 #
 # permission_mode に依らない常時適用ルールは、本スクリプトではなく次のスクリプトが
 # 配送する:
@@ -47,22 +49,27 @@ INPUT=$(cat)
   ' 2>/dev/null
 )
 
-# 配送済みマーカー (ヘッダ参照)。session_id が使えない入力と subagent 経路では MARKER を
-# 空のままにする。
-STATE_DIR="${TMPDIR:-/tmp}/agent-discipline-state"
-SAFE_SESSION_ID=$(printf '%s' "$SESSION_ID" | tr -cd 'A-Za-z0-9._-')
-MARKER=""
-if [ -n "$SAFE_SESSION_ID" ] && [ -z "$HAS_AGENT_ID" ]; then
-  MARKER="$STATE_DIR/delivered-auto-$SAFE_SESSION_ID"
-fi
-
-# permission_mode が literal auto のときだけ配送する。
 SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
-if [ -z "$SCRIPT_DIR" ] || [ ! -r "$SCRIPT_DIR/lib/permission-mode.sh" ]; then
+if [ -z "$SCRIPT_DIR" ] || [ ! -r "$SCRIPT_DIR/lib/permission-mode.sh" ] \
+  || [ ! -r "$SCRIPT_DIR/lib/state-dir.sh" ]; then
   exit 0
 fi
 # shellcheck source=plugins/agent-discipline/hooks/scripts/lib/permission-mode.sh
 source "$SCRIPT_DIR/lib/permission-mode.sh" || exit 0
+# shellcheck source=plugins/agent-discipline/hooks/scripts/lib/state-dir.sh
+source "$SCRIPT_DIR/lib/state-dir.sh" || exit 0
+
+# 配送済みマーカー (ヘッダ参照)。session_id が使えない入力、subagent 経路、マーカーを置く
+# ディレクトリが実行ユーザーだけのものでないときは MARKER を空のままにする。
+STATE_DIR="${TMPDIR:-/tmp}/agent-discipline-state"
+SAFE_SESSION_ID=$(printf '%s' "$SESSION_ID" | tr -cd 'A-Za-z0-9._-')
+MARKER=""
+if [ -n "$SAFE_SESSION_ID" ] && [ -z "$HAS_AGENT_ID" ] \
+  && agent_discipline_prepare_state_dir "$STATE_DIR"; then
+  MARKER="$STATE_DIR/delivered-auto-$SAFE_SESSION_ID"
+fi
+
+# permission_mode が literal auto のときだけ配送する。
 if ! is_agent_discipline_autonomous_mode "$PERMISSION_MODE"; then
   # auto へ戻したときに再配送するため、auto 以外のプロンプトではマーカーを消す。
   if [ -n "$MARKER" ]; then
@@ -107,8 +114,9 @@ fi
 printf '%s\n' "$OUTPUT"
 
 # 出力 JSON の生成に成功した後にのみマーカーを atomic に書く (inject-rules-part.sh と同じ)。
-# 書込失敗は無視する (次のプロンプトで再配送される)。
-if [ -n "$MARKER" ] && mkdir -p "$STATE_DIR" 2>/dev/null; then
+# 書込失敗は無視する (次のプロンプトで再配送される)。ディレクトリは MARKER を決めたときに
+# 確かめてある。
+if [ -n "$MARKER" ]; then
   TMP_MARKER="$MARKER.tmp.$$"
   if : 2>/dev/null > "$TMP_MARKER"; then
     mv "$TMP_MARKER" "$MARKER" 2>/dev/null || rm -f "$TMP_MARKER" 2>/dev/null

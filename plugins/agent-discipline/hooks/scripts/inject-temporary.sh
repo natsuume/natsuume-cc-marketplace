@@ -82,11 +82,14 @@ case "$HOOK_EVENT" in
 esac
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
-if [ -z "$SCRIPT_DIR" ] || [ ! -r "$SCRIPT_DIR/lib/prompt-body.sh" ]; then
+if [ -z "$SCRIPT_DIR" ] || [ ! -r "$SCRIPT_DIR/lib/prompt-body.sh" ] \
+  || [ ! -r "$SCRIPT_DIR/lib/state-dir.sh" ]; then
   exit 0
 fi
 # shellcheck source=plugins/agent-discipline/hooks/scripts/lib/prompt-body.sh
 source "$SCRIPT_DIR/lib/prompt-body.sh" || exit 0
+# shellcheck source=plugins/agent-discipline/hooks/scripts/lib/state-dir.sh
+source "$SCRIPT_DIR/lib/state-dir.sh" || exit 0
 
 PROMPTS_DIR=$(cd "$(dirname "$0")/../prompts" 2>/dev/null && pwd)
 TEMPORARY_DIR="$PROMPTS_DIR/temporary"
@@ -114,13 +117,21 @@ fi
 
 if [ "$MARKER_ENABLED" -eq 1 ]; then
   STATE_DIR="${TMPDIR:-/tmp}/agent-discipline-state"
+  # マーカーを置くディレクトリを作れないとき、または実行ユーザーだけのものでないとき
+  # (lib/state-dir.sh、#574) は、session_id が使えない入力と同じ扱いにする。
+  # UserPromptSubmit は無音終了し、SessionStart はマーカーを使わず全件配送する。
+  if ! agent_discipline_prepare_state_dir "$STATE_DIR"; then
+    if [ "$HOOK_EVENT" = "UserPromptSubmit" ]; then
+      exit 0
+    fi
+    MARKER_ENABLED=0
+  fi
+fi
+
+if [ "$MARKER_ENABLED" -eq 1 ]; then
   DELIVERED_FILE="$STATE_DIR/delivered-temporary-$SAFE_SESSION_ID"
   NEXT_DELIVERED_FILE="$DELIVERED_FILE.tmp.$$"
   umask 077
-
-  if ! mkdir -p "$STATE_DIR" 2>/dev/null; then
-    exit 0
-  fi
 
   if [ "$HOOK_EVENT" = "UserPromptSubmit" ] && [ -f "$DELIVERED_FILE" ]; then
     if ! cp "$DELIVERED_FILE" "$NEXT_DELIVERED_FILE" 2>/dev/null; then

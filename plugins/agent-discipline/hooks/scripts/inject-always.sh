@@ -104,12 +104,21 @@ if [ -n "$SESSION_ID" ]; then
   SAFE_SESSION_ID=$(printf '%s' "$SESSION_ID" | tr -cd 'A-Za-z0-9._-')
 fi
 
+SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
+if [ -z "$SCRIPT_DIR" ] || [ ! -r "$SCRIPT_DIR/lib/prompt-body.sh" ] \
+  || [ ! -r "$SCRIPT_DIR/lib/state-dir.sh" ]; then
+  exit 0
+fi
+# shellcheck source=plugins/agent-discipline/hooks/scripts/lib/state-dir.sh
+source "$SCRIPT_DIR/lib/state-dir.sh" || exit 0
+
 STATE_DIR="${TMPDIR:-/tmp}/agent-discipline-state"
 
 # SessionStart のたびに、UserPromptSubmit 側の配送済みマーカーを無条件で削除する
 # (resume / clear / compact のたびに全要素を再配送するため)。
-# state dir が無い場合も rm -f は無害に no-op する。
-if [ -n "$SAFE_SESSION_ID" ]; then
+# state dir が無いとき、または実行ユーザーだけのものでないとき (lib/state-dir.sh、#574) は
+# 何も消さない。後者では配送側もマーカーを使わない。
+if [ -n "$SAFE_SESSION_ID" ] && agent_discipline_state_dir_trusted "$STATE_DIR"; then
   rm -f \
     "$STATE_DIR/delivered-rules-2-$SAFE_SESSION_ID" \
     "$STATE_DIR/delivered-rules-3-$SAFE_SESSION_ID" \
@@ -117,10 +126,6 @@ if [ -n "$SAFE_SESSION_ID" ]; then
     2>/dev/null
 fi
 
-SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
-if [ -z "$SCRIPT_DIR" ] || [ ! -r "$SCRIPT_DIR/lib/prompt-body.sh" ]; then
-  exit 0
-fi
 # shellcheck source=plugins/agent-discipline/hooks/scripts/lib/prompt-body.sh
 source "$SCRIPT_DIR/lib/prompt-body.sh" || exit 0
 

@@ -472,7 +472,9 @@ echo "(temporary md: ${temporary_count} 件)"
 setup_preconditions() {
   setup_dir=$1
   setup_state_dir="$setup_dir/agent-discipline-state"
-  if ! mkdir -p "$setup_state_dir" 2>/dev/null; then
+  # hook は実行ユーザーだけが書き込めるディレクトリのマーカーしか使わない (lib/state-dir.sh) ため、
+  # umask に依らず 700 で作る。
+  if ! mkdir -p "$setup_dir" 2>/dev/null || ! mkdir -m 700 "$setup_state_dir" 2>/dev/null; then
     return 1
   fi
   if [ "$2" = "-" ]; then

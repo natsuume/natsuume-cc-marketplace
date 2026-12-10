@@ -38,11 +38,14 @@ fi
 
 # permission_mode が literal auto のときだけ配送する。
 SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
-if [ -z "$SCRIPT_DIR" ] || [ ! -r "$SCRIPT_DIR/lib/permission-mode.sh" ]; then
+if [ -z "$SCRIPT_DIR" ] || [ ! -r "$SCRIPT_DIR/lib/permission-mode.sh" ] \
+  || [ ! -r "$SCRIPT_DIR/lib/state-dir.sh" ]; then
   exit 0
 fi
 # shellcheck source=plugins/agent-discipline/hooks/scripts/lib/permission-mode.sh
 source "$SCRIPT_DIR/lib/permission-mode.sh" || exit 0
+# shellcheck source=plugins/agent-discipline/hooks/scripts/lib/state-dir.sh
+source "$SCRIPT_DIR/lib/state-dir.sh" || exit 0
 if ! is_agent_discipline_autonomous_mode "$PERMISSION_MODE" || [ -z "$RAW_SESSION_ID" ] || [ -z "$CWD" ]; then
   exit 0
 fi
@@ -59,13 +62,15 @@ if ! git -C "$CWD" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   exit 0
 fi
 
-# session ごとに 1 回だけ発火させるためのマーカー
+# session ごとに 1 回だけ発火させるためのマーカー。マーカーを置くディレクトリを作れないとき、
+# または実行ユーザーだけのものでないとき (lib/state-dir.sh、#574) は警告しない
+# (マーカー無しで警告すると毎プロンプトで再発火するため。下記の touch 失敗時と同じ扱い)。
 MARKER_DIR="${TMPDIR:-/tmp}/agent-discipline-markers"
+agent_discipline_prepare_state_dir "$MARKER_DIR" || exit 0
 MARKER_FILE="$MARKER_DIR/${SESSION_ID}.checked"
 if [ -f "$MARKER_FILE" ]; then
   exit 0
 fi
-mkdir -p "$MARKER_DIR" 2>/dev/null || exit 0
 
 # git status を走らせる前にマーカーを置く。失敗したら警告自体を出さない
 # (マーカー無しで警告すると、毎プロンプトで再発火するループ事故になる)。
