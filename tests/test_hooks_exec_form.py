@@ -268,7 +268,7 @@ EXPECTED_PLUGIN_VERSIONS: dict[str, str] = {
     "pre-merge-antigravity-review": "0.1.0",
     "rate-limit": "0.5.5",
     "antigravity-rate-limit": "0.1.2",
-    "session-handoff": "1.0.0",
+    "session-handoff": "1.0.1",
     "repo-analytics": "0.2.10",
     "enforce-japanese-response": "0.2.0",
 }

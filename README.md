@@ -38,7 +38,7 @@ claude plugin install git-guardrails@natsuume-plugins
 | [pre-merge-antigravity-review](#pre-merge-antigravity-review) | 0.1.0 | merge 前に current branch の PR の merge-base..HEAD の差分を Antigravity CLI (agy) で read-only でレビューし、parent-safe な report を返す runner subagent を提供するプラグイン (要 agy CLI + jq + gh) |
 | [rate-limit](#rate-limit) | 0.5.5 | Claude 自身がサブスクリプション usage limit (5h/週次の使用率と reset 時刻) を自律取得する `/rate-limit:status` Skill と、codex (OpenAI) の rate limit (週次枠使用率・reset 時刻) を取得する `/rate-limit:codex-status` Skill を提供するプラグイン。`/rate-limit:setup` で statusline キャッシュ連携を登録する |
 | [antigravity-rate-limit](#antigravity-rate-limit) | 0.1.2 | Antigravity CLI (agy) の利用枠 (モデルのグループごとの週次枠・5 時間枠の残り割合と reset 時刻) を取得する `/antigravity-rate-limit:status` Skill を提供するプラグイン。`--max-used-percent <N>` で閾値判定する |
-| [session-handoff](#session-handoff) | 1.0.0 | context 使用率が閾値を超えたら handoff ドキュメントの作成を促し、次のセッション (`/clear`・起動直後) にその内容を自動注入するプラグイン。`/session-handoff:setup` で natsuume-statusline のキャッシュ連携を登録する |
+| [session-handoff](#session-handoff) | 1.0.1 | context 使用率が閾値を超えたら handoff ドキュメントの作成を促し、次のセッション (`/clear`・起動直後) にその内容を自動注入するプラグイン。`/session-handoff:setup` で natsuume-statusline のキャッシュ連携を登録する |
 | [repo-analytics](#repo-analytics) | 0.2.10 | GitHub の issue/PR タイムラインから AI タスクのリードタイム (着手→PR ready) を分析し、生存バイアス・サイズ交絡を統制した推移レポート (Artifact + ターミナルサマリ) を生成するプラグイン |
 | [enforce-japanese-response](#enforce-japanese-response) | 0.2.0 | settings の `language` が日本語のとき、turn 末尾の応答や tool 呼び出しの合間のメッセージが英語で書かれていたら検知し、日本語で書き直させるプラグイン |
 
