@@ -123,7 +123,7 @@ claude plugin install agent-discipline@natsuume-plugins
   - 出力 JSON の生成に成功した後で配送済みマーカー `${TMPDIR:-/tmp}/agent-discipline-state/delivered-auto-<session_id>` を書き、マーカーがあれば何も出力しない
   - マーカーは auto 以外のプロンプトで削除する (auto へ戻したときに再配送するため)。`inject-always.sh` も `SessionStart` (`compact` / `clear` / `resume` を含む) のたびに削除する
   - `session_id` が無い入力と `agent_id` 付きの入力 (subagent 経路) では、マーカーを使わず毎回配送する
-  - マーカーは会話の内容を見ない。会話を巻き戻して、配送したプロンプトより前に戻った場合もマーカーは残り、再配送しない。そのときは auto 以外の permission_mode でプロンプトを 1 回送ってから auto に戻すと (マーカーが消えるため)、次の auto のプロンプトで再配送される
+  - マーカーは会話の内容を見ず、出力した時点で書く。会話を巻き戻して配送したプロンプトより前に戻った場合や、同じプロンプトを別の hook が拒否した場合もマーカーは残り、再配送しない。そのときは auto 以外の permission_mode でプロンプトを 1 回送ってから auto に戻すと (マーカーが消えるため)、次の auto のプロンプトで再配送される
 - 正規化ロジックは `hooks/scripts/lib/permission-mode.sh` を `check-uncommitted-on-session-start.sh` と共有し、2 経路の判定 drift を防ぐ
 - `hook_event_name` を入力からそのまま読み取り `hookSpecificOutput.hookEventName` に同じ値を設定
 - `jq` 不在 / 不正 JSON 入力ではすべて無音 `exit 0` (フェイルセーフ)
