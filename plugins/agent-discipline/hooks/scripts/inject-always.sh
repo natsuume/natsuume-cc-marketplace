@@ -16,9 +16,10 @@
 # ## 配送済みマーカーの削除
 #
 # UserPromptSubmit 側の配送済みマーカー (`${TMPDIR:-/tmp}/agent-discipline-state/` 配下の
-# `delivered-rules-2-<session_id>` / `delivered-rules-3-<session_id>`) を、session_id が
-# 非空なら SessionStart のたびに無条件で削除する (`startup` 以外に `resume` / `clear` / `compact` でも発火するため、
-# 全要素を毎回再配送する)。
+# `delivered-rules-2-<session_id>` / `delivered-rules-3-<session_id>` と、inject-auto.sh の
+# `delivered-auto-<session_id>`) を、session_id が非空なら SessionStart のたびに無条件で
+# 削除する (`startup` 以外に `resume` / `clear` / `compact` でも発火するため、全要素を毎回
+# 再配送する)。
 #
 # ## 自己修復指示
 #
@@ -112,6 +113,7 @@ if [ -n "$SAFE_SESSION_ID" ]; then
   rm -f \
     "$STATE_DIR/delivered-rules-2-$SAFE_SESSION_ID" \
     "$STATE_DIR/delivered-rules-3-$SAFE_SESSION_ID" \
+    "$STATE_DIR/delivered-auto-$SAFE_SESSION_ID" \
     2>/dev/null
 fi
 

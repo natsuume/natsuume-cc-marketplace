@@ -73,7 +73,7 @@
       "name": "agent-discipline",
       "source": "./plugins/agent-discipline",
       "description": "作業規律を注入し issue / PR 本文の独断を検知する",
-      "version": "7.0.0",
+      "version": "7.1.0",
       "keywords": ["system-prompt", "discipline", "auto", "issue-driven", "askuserquestion", "permission-mode", "hook", "guardrail", "exclusive-claim", "race-condition", "semantic-validation", "pre-tool-use", "agent-hook"]
     },
     {

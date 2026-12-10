@@ -4,7 +4,7 @@ Claude Code の振る舞い規律 (= agent としての discipline) を配送す
 
 ## バージョン
 
-v7.0.0
+v7.1.0
 ## 概要
 
 Claude Code に「個人の開発スタイル」を一括で適用するための plugin です。機能ごとに別 plugin に分けず、1 plugin 内に複数のルール群を集約することで、個人 marketplace の plugin 数肥大化を抑えます。
@@ -119,6 +119,7 @@ claude plugin install agent-discipline@natsuume-plugins
 **動作**:
 
 - 入力 JSON から `permission_mode` を読み取り、`"auto"` のときだけ `additionalContext` を出力する
+- session ごとに 1 回だけ配送する。出力 JSON の生成に成功した後で配送済みマーカー `${TMPDIR:-/tmp}/agent-discipline-state/delivered-auto-<session_id>` を書き、マーカーがあれば何も出力しない。マーカーは auto 以外のプロンプトで削除し (auto へ戻したときに再配送する)、`inject-always.sh` も `SessionStart` (`compact` / `clear` / `resume` を含む) のたびに削除する。`session_id` が無い入力と `agent_id` 付きの入力 (subagent 経路) ではマーカーを使わず毎回配送する
 - 正規化ロジックは `hooks/scripts/lib/permission-mode.sh` を `check-uncommitted-on-session-start.sh` と共有し、2 経路の判定 drift を防ぐ
 - `hook_event_name` を入力からそのまま読み取り `hookSpecificOutput.hookEventName` に同じ値を設定
 - `jq` 不在 / 不正 JSON 入力ではすべて無音 `exit 0` (フェイルセーフ)
@@ -126,7 +127,7 @@ claude plugin install agent-discipline@natsuume-plugins
 **なぜ `UserPromptSubmit` か (SessionStart ではなく)**:
 
 - `permission_mode` の動的判定が必要。 ユーザは session 中に `/permissions` 等で auto を on/off できるが、 SessionStart は session 開始時の値しか見えない。 `UserPromptSubmit` は毎ターン input に最新の `permission_mode` が乗る
-- after 系の自走方針は long-running session で薄れると致命的 (= 自走パイプラインが停止する) なので、 per-turn 再注入で方針を維持する
+- after 系の自走方針は auto の間 session ごとに 1 回だけ配送し、配送済みマーカーで再注入を抑える。マーカーは auto 以外のプロンプトと `SessionStart` (`compact` / `clear` / `resume` を含む) で消え、次の auto のプロンプトで再配送する
 
 **注入内容の要約**:
 
@@ -319,7 +320,7 @@ issue の着手・実装開始フェーズの手順をガイドします: pick-u
 ### なぜ常時系と auto 系で hook event を分けるか
 
 - **常時系 (inject-always.sh / inject-rules-part.sh)**: before 系 (設計壁打ち / issue 規約) と during 系 (自律作業中の判断境界) と排他系は permission_mode に依らず常に有用なので、 session ごとに 1 回だけ注入する。 part 1/3 は `SessionStart` で、 part 2/3・part 3/3 は `UserPromptSubmit` の最初のプロンプト処理時に配送済みマーカーで at-most-once 配送する (SessionStart のたびにマーカーをリセットして再配送する)。 トークンコストを抑えるため per-turn 再注入はしない
-- **auto 系 (inject-auto.sh)**: after 系 (commit→push→PR→merge 自走パイプライン) は auto でのみ自動注入し、long-running session で薄れないよう `UserPromptSubmit` で per-turn 再注入する
+- **auto 系 (inject-auto.sh)**: after 系 (commit→push→PR→merge 自走パイプライン) は auto でのみ自動注入する。permission_mode はセッションの途中で変わるため `UserPromptSubmit` で判定し、auto の間は配送済みマーカーで session ごとに 1 回だけ配送する (auto 以外のプロンプトと `SessionStart` でマーカーを消し、次の auto のプロンプトで再配送する)
 
 ### 誘導層と検知層の defense-in-depth
 

@@ -8,8 +8,13 @@
 # 視認性・メンテナンス性が下がるため分離)。先頭の保守者向け HTML コメントと直後の空行は
 # 除いて配送する (lib/prompt-body.sh)。
 #
-# auto 以外では何もしない。auto では配送済みマーカーを持たず、long-running session で
-# 方針が薄れないよう UserPromptSubmit のたびに注入する。
+# auto 以外では何もしない。auto では session ごとに 1 回だけ注入し、出力 JSON の生成に
+# 成功した後で配送済みマーカー `${TMPDIR:-/tmp}/agent-discipline-state/delivered-auto-<session_id>`
+# を書く。マーカーは次の 2 つの経路で消え、次の auto のプロンプトで再配送される:
+#   - auto 以外の permission_mode のプロンプトで本スクリプトが削除する (auto へ戻したとき)
+#   - inject-always.sh が SessionStart (compact / clear / resume を含む) のたびに削除する
+# session_id が無い・sanitize 後に空の入力と、agent_id 付きの入力 (subagent 経路。session_id は
+# 親 session と同じ値になりうる) ではマーカーを読み書き・削除せず、従来どおり毎回注入する。
 #
 # permission_mode に依らない常時適用ルールは、本スクリプトではなく次のスクリプトが
 # 配送する:
@@ -23,19 +28,33 @@ fi
 
 INPUT=$(cat)
 
-# hook_event_name / permission_mode を 1 回の jq 呼び出しで取得する。
+# hook_event_name / permission_mode / session_id / agent_id の有無を 1 回の jq 呼び出しで
+# 取得する。
 # 値境界は Linux / macOS bash 3.2 で扱える NUL delimiter とする。
 # hook の stderr は利用者に見えるため、不正 JSON の解析エラーは表に出さず、
 # 空値として後段の無音終了に委ねる。
 {
   IFS= read -r -d '' HOOK_EVENT
   IFS= read -r -d '' PERMISSION_MODE
+  IFS= read -r -d '' SESSION_ID
+  IFS= read -r -d '' HAS_AGENT_ID
 } < <(
   printf '%s' "$INPUT" | jq -j '
     (.hook_event_name // ""), "\u0000",
-    (.permission_mode // ""), "\u0000"
+    (.permission_mode // ""), "\u0000",
+    (.session_id // ""), "\u0000",
+    (if has("agent_id") then "1" else "" end), "\u0000"
   ' 2>/dev/null
 )
+
+# 配送済みマーカー (ヘッダ参照)。session_id が使えない入力と subagent 経路では MARKER を
+# 空のままにする。
+STATE_DIR="${TMPDIR:-/tmp}/agent-discipline-state"
+SAFE_SESSION_ID=$(printf '%s' "$SESSION_ID" | tr -cd 'A-Za-z0-9._-')
+MARKER=""
+if [ -n "$SAFE_SESSION_ID" ] && [ -z "$HAS_AGENT_ID" ]; then
+  MARKER="$STATE_DIR/delivered-auto-$SAFE_SESSION_ID"
+fi
 
 # permission_mode が literal auto のときだけ配送する。
 SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
@@ -45,6 +64,15 @@ fi
 # shellcheck source=plugins/agent-discipline/hooks/scripts/lib/permission-mode.sh
 source "$SCRIPT_DIR/lib/permission-mode.sh" || exit 0
 if ! is_agent_discipline_autonomous_mode "$PERMISSION_MODE"; then
+  # auto へ戻したときに再配送するため、auto 以外のプロンプトではマーカーを消す。
+  if [ -n "$MARKER" ]; then
+    rm -f "$MARKER" 2>/dev/null
+  fi
+  exit 0
+fi
+
+# この session で配送済みなら何もしない。
+if [ -n "$MARKER" ] && [ -f "$MARKER" ]; then
   exit 0
 fi
 
@@ -67,9 +95,22 @@ if [ -z "$CONTEXT" ]; then
   exit 0
 fi
 
-jq -n --arg evt "$HOOK_EVENT" --arg ctx "$CONTEXT" '{
+OUTPUT=$(jq -n --arg evt "$HOOK_EVENT" --arg ctx "$CONTEXT" '{
   hookSpecificOutput: {
     hookEventName: $evt,
     additionalContext: $ctx
   }
-}'
+}')
+if [ -z "$OUTPUT" ]; then
+  exit 0
+fi
+printf '%s\n' "$OUTPUT"
+
+# 出力 JSON の生成に成功した後にのみマーカーを atomic に書く (inject-rules-part.sh と同じ)。
+# 書込失敗は無視する (次のプロンプトで再配送される)。
+if [ -n "$MARKER" ] && mkdir -p "$STATE_DIR" 2>/dev/null; then
+  TMP_MARKER="$MARKER.tmp.$$"
+  if : 2>/dev/null > "$TMP_MARKER"; then
+    mv "$TMP_MARKER" "$MARKER" 2>/dev/null || rm -f "$TMP_MARKER" 2>/dev/null
+  fi
+fi

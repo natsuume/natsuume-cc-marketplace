@@ -176,6 +176,8 @@ EXCLUDED_SCRIPTS=""
 #
 #   rules-marker=<n>           <STATE>/delivered-rules-<n>-<SID> を空ファイルで作る (<n> は 2 / 3。
 #                              inject-rules-part.sh <n> の配送済みマーカー)
+#   auto-marker                <STATE>/delivered-auto-<SID> を空ファイルで作る (inject-auto.sh の
+#                              配送済みマーカー)
 #   git-dirty-repo            <ケース用 TMPDIR>/repo に git init した work tree を作り、
 #                              untracked ファイル 1 個 (untracked.txt) を置く
 #
@@ -190,8 +192,8 @@ EXCLUDED_SCRIPTS=""
 #   inject-temporary.sh        SessionStart / UserPromptSubmit (同 session 未配送) で
 #                              temporary/*.md の連結
 #   inject-subagent-rules.sh   SubagentStart。subagent-rules.md (分岐なし)
-#   inject-auto.sh             UserPromptSubmit。permission_mode == auto → auto-mode.md、
-#                              それ以外 → 出力なし
+#   inject-auto.sh             UserPromptSubmit。permission_mode == auto かつ配送済みマーカー
+#                              無し → auto-mode.md、それ以外 → 出力なし
 #   check-uncommitted-on-session-start.sh
 #                              UserPromptSubmit。permission_mode == auto かつ cwd が未コミット
 #                              変更のある git work tree → uncommitted-check.md に cwd と
@@ -207,6 +209,7 @@ temporary.session-start|inject-temporary.sh|-|-|output-if-temporary|{"hook_event
 temporary.first-prompt|inject-temporary.sh|-|-|output-if-temporary|{"hook_event_name":"UserPromptSubmit","session_id":"${LINT_SESSION_ID}"}
 subagent.any|inject-subagent-rules.sh|-|-|output|{"hook_event_name":"SubagentStart","session_id":"${LINT_SESSION_ID}","agent_id":"lint-agent","agent_type":"general-purpose"}
 auto.auto|inject-auto.sh|-|-|output|{"hook_event_name":"UserPromptSubmit","session_id":"${LINT_SESSION_ID}","permission_mode":"auto"}
+auto.delivered|inject-auto.sh|-|auto-marker|none|{"hook_event_name":"UserPromptSubmit","session_id":"${LINT_SESSION_ID}","permission_mode":"auto"}
 auto.default|inject-auto.sh|-|-|none|{"hook_event_name":"UserPromptSubmit","session_id":"${LINT_SESSION_ID}","permission_mode":"default"}
 uncommitted.auto-dirty|check-uncommitted-on-session-start.sh|-|git-dirty-repo|output|{"hook_event_name":"UserPromptSubmit","session_id":"${LINT_SESSION_ID}","permission_mode":"auto","cwd":"@CWD@"}
 uncommitted.default-dirty|check-uncommitted-on-session-start.sh|-|git-dirty-repo|none|{"hook_event_name":"UserPromptSubmit","session_id":"${LINT_SESSION_ID}","permission_mode":"default","cwd":"@CWD@"}
@@ -285,7 +288,7 @@ echo "== check 1: case table format =="
 # $1 = 前提トークン 1 個。既知のトークンなら 0 を返す。
 is_known_precondition() {
   case "$1" in
-    git-dirty-repo | rules-marker=2 | rules-marker=3) return 0 ;;
+    git-dirty-repo | rules-marker=2 | rules-marker=3 | auto-marker) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -479,6 +482,9 @@ setup_preconditions() {
     case "$setup_token" in
       rules-marker=*)
         : 2>/dev/null > "$setup_state_dir/delivered-rules-${setup_token#rules-marker=}-$LINT_SESSION_ID" || return 1
+        ;;
+      auto-marker)
+        : 2>/dev/null > "$setup_state_dir/delivered-auto-$LINT_SESSION_ID" || return 1
         ;;
       git-dirty-repo)
         git init -q "$setup_dir/repo" >/dev/null 2>&1 < /dev/null || return 1
