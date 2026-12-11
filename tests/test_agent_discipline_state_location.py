@@ -19,7 +19,8 @@ agent-discipline の hook は、配送済みマーカーをユーザーごとの
 新しく作るディレクトリは実行ユーザーだけが読み書きできる権限にし、``TMPDIR`` 配下にはマーカー
 を置かない。置き場所は再起動で消えないため、inject-always.sh が SessionStart のたびに、
 ``state/`` と ``markers/`` の直下にある自分の名前のファイル (``delivered-*`` と ``*.checked``) の
-うち、更新から 7 日 (10,080 分) より経ったものを消す。使用中の session のマーカーを消さないよう、
+うち、更新から 7 日 (10,080 分) より経ったものを消す。``state/`` と ``markers/`` がディレクトリへの
+シンボリックリンクなら、リンク先の直下を消す対象にする。使用中の session のマーカーを消さないよう、
 check-uncommitted-on-session-start.sh はマーカーがあるときに、permission_mode に依らず更新時刻を
 新しくする。再開した session の SessionStart では、古いマーカーを消す前に、その session 自身の
 チェック済みマーカーの更新時刻を新しくする。新しく作るディレクトリは、親ディレクトリの既定の ACL に依らず実行ユーザーだけのものに
@@ -372,6 +373,33 @@ class StateLocationTest(unittest.TestCase):
         )
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertFalse((self.home / ".local" / "state" / "agent-discipline").exists())
+
+    def test_session_start_prunes_old_markers_in_symlinked_dirs(self) -> None:
+        # マーカーを書くときにディレクトリへのシンボリックリンクを使うので、古いマーカーの削除も
+        # リンク先の直下を対象にする。
+        base = self.state_home / "agent-discipline"
+        base.mkdir(parents=True)
+        old = time.time() - 7.5 * DAY
+        pruned = []
+        for name, marker in (
+            ("state", "delivered-rules-2-old-session"),
+            ("markers", "old-session.checked"),
+        ):
+            real = self.temp / f"real-{name}"
+            real.mkdir(mode=0o700)
+            (base / name).symlink_to(real, target_is_directory=True)
+            path = real / marker
+            path.write_text("", encoding="utf-8")
+            os.utime(path, (old, old))
+            pruned.append(path)
+
+        self.run_script(
+            "inject-always.sh",
+            {"hook_event_name": "SessionStart", "session_id": "other-session"},
+            env=self.env(),
+        )
+        for path in pruned:
+            self.assertFalse(path.exists(), path)
 
     def test_session_start_prunes_only_old_own_markers(self) -> None:
         base = self.state_home / "agent-discipline"

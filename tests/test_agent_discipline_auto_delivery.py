@@ -7,6 +7,7 @@
 - inject-always.sh が SessionStart でマーカーを消し、次の auto のプロンプトで再配送する
 - session_id が無い入力ではマーカーを使わず毎回配送する
 - agent_id 付きの入力 (subagent 経路) はマーカーを読み書き・削除せず、毎回配送する
+- hook_event_name が無い入力は何も出力せず、permission_mode に依らずマーカーも変えない
 """
 
 from __future__ import annotations
@@ -97,6 +98,13 @@ class InjectAutoDeliveryTest(unittest.TestCase):
         self.assertIn("additionalContext", self.prompt("auto", agent_id="sub-1"))
         self.assertFalse(self.marker.exists())
         self.assertIn("additionalContext", self.prompt("auto"))
+
+    def test_input_without_hook_event_name_keeps_the_marker(self) -> None:
+        self.prompt("auto")
+        payload = {"permission_mode": "default", "session_id": SESSION_ID}
+        self.assertEqual("", self.run_script(INJECT_AUTO, payload))
+        self.assertTrue(self.marker.is_file())
+        self.assertEqual("", self.prompt("auto"))
 
     def test_input_without_session_id_is_delivered_every_time(self) -> None:
         self.assertIn("additionalContext", self.prompt("auto", session_id=""))
