@@ -21,7 +21,8 @@ agent-discipline の hook は、配送済みマーカーをユーザーごとの
 ``state/`` と ``markers/`` の直下にある自分の名前のファイル (``delivered-*`` と ``*.checked``) の
 うち、更新から 7 日 (10,080 分) より経ったものを消す。使用中の session のマーカーを消さないよう、
 check-uncommitted-on-session-start.sh はマーカーがあるときに、permission_mode に依らず更新時刻を
-新しくする。新しく作るディレクトリは、親ディレクトリの既定の ACL に依らず実行ユーザーだけのものに
+新しくする。再開した session の SessionStart では、古いマーカーを消す前に、その session 自身の
+チェック済みマーカーの更新時刻を新しくする。新しく作るディレクトリは、親ディレクトリの既定の ACL に依らず実行ユーザーだけのものに
 する。書き込めても中に
 入れない (実行権限の無い) ディレクトリは、作れない場合と同じく使わない。lint-payload-size.sh は、
 ``TMPDIR`` が相対パスでも (``CDPATH`` が設定されていても) 実際のホームのマーカーを読み書きしない。
@@ -60,6 +61,8 @@ class StateLocationTest(unittest.TestCase):
         self.plugin = self.temp / "agent-discipline"
         shutil.copytree(PLUGIN_DIR, self.plugin)
         temporary = self.plugin / "hooks" / "prompts" / "temporary"
+        # 暫定ルールが 1 つも無いときはディレクトリごと無いことがあるため、作ってから置く。
+        temporary.mkdir(parents=True, exist_ok=True)
         for prompt in temporary.glob("*.md"):
             prompt.unlink()
         (temporary / "10-rule.md").write_text("temporary rule\n", encoding="utf-8")
@@ -332,6 +335,22 @@ class StateLocationTest(unittest.TestCase):
             ).stdout
             self.assertIn("\nmask::---\n", listing, listing)
             self.assert_private(directory)
+
+    def test_session_start_keeps_the_resumed_sessions_own_checked_marker(self) -> None:
+        # 7 日より長くプロンプトの無かった session を再開しても、その session 自身の SessionStart が
+        # 自分のチェック済みマーカーを古いマーカーとして消さない。
+        env = self.env()
+        self.assertIn("additionalContext", self.uncommitted_check(env))
+        marker = self.state_home / "agent-discipline" / "markers" / f"{SESSION_ID}.checked"
+        old = time.time() - 8 * DAY
+        os.utime(marker, (old, old))
+        self.run_script(
+            "inject-always.sh",
+            {"hook_event_name": "SessionStart", "session_id": SESSION_ID},
+            env=env,
+        )
+        self.assertTrue(marker.is_file())
+        self.assertGreater(marker.stat().st_mtime, time.time() - DAY)
 
     def test_lint_with_relative_tmpdir_does_not_touch_the_real_state(self) -> None:
         # lint は TMPDIR 配下にケースごとの XDG_STATE_HOME を作る。TMPDIR が相対パスでも、
