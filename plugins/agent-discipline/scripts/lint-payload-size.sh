@@ -250,10 +250,13 @@ LINT_TMPDIR=$(mktemp -d 2>/dev/null) || {
 trap 'rm -rf "$LINT_TMPDIR"' EXIT
 # TMPDIR が相対パスだと mktemp も相対パスを返し、ケースごとの XDG_STATE_HOME も相対パスになる。
 # hook は相対パスの XDG_STATE_HOME を無視して実際のホームの置き場所を使うため、絶対パスに直す。
-LINT_TMPDIR=$(cd "$LINT_TMPDIR" 2>/dev/null && pwd) || {
+# CDPATH が設定されていると cd がパスを出力して結果を乱すため、この cd では CDPATH を空にする。
+# 直せなかったときも作ったディレクトリを消せるよう、直せてから LINT_TMPDIR を置き換える。
+LINT_TMPDIR_ABSOLUTE=$(CDPATH='' cd -- "$LINT_TMPDIR" 2>/dev/null && pwd) || {
   printf 'ERROR: 隔離ディレクトリを絶対パスにできませんでした\n' >&2
   exit 1
 }
+LINT_TMPDIR=$LINT_TMPDIR_ABSOLUTE
 trap 'exit 1' INT TERM HUP
 
 TABLE_FILE="$LINT_TMPDIR/case-table.txt"
