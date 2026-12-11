@@ -266,11 +266,14 @@ class StateLocationTest(unittest.TestCase):
     def test_lint_with_relative_tmpdir_does_not_touch_the_real_state(self) -> None:
         # lint は TMPDIR 配下にケースごとの XDG_STATE_HOME を作る。TMPDIR が相対パスでも、
         # 実際のホーム (ここでは隔離した HOME) の置き場所を読み書きしない。
-        (self.work / "relative-tmp").mkdir()
-        env = self.env(TMPDIR="relative-tmp", XDG_STATE_HOME=None)
+        # lint はリポジトリのルートから実行する。TMPDIR には、リポジトリの外の一時ディレクトリを
+        # 指す相対パスを渡す。
+        relative_tmp = self.work / "relative-tmp"
+        relative_tmp.mkdir()
+        env = self.env(TMPDIR=os.path.relpath(relative_tmp, ROOT), XDG_STATE_HOME=None)
         result = subprocess.run(
             ["bash", str(PLUGIN_DIR / "scripts" / "lint-payload-size.sh")],
-            cwd=self.work,
+            cwd=ROOT,
             env=env,
             text=True,
             capture_output=True,
