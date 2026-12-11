@@ -46,7 +46,7 @@ fi
 source "$SCRIPT_DIR/lib/permission-mode.sh" || exit 0
 # shellcheck source=plugins/agent-discipline/hooks/scripts/lib/state-dir.sh
 source "$SCRIPT_DIR/lib/state-dir.sh" || exit 0
-if ! is_agent_discipline_autonomous_mode "$PERMISSION_MODE" || [ -z "$RAW_SESSION_ID" ] || [ -z "$CWD" ]; then
+if [ -z "$RAW_SESSION_ID" ]; then
   exit 0
 fi
 
@@ -54,6 +54,19 @@ fi
 # (path injection 防止と、ファイル名の素直さを両立)
 SESSION_ID=$(printf '%s' "$RAW_SESSION_ID" | tr -dc 'a-zA-Z0-9-')
 if [ -z "$SESSION_ID" ]; then
+  exit 0
+fi
+
+# この session のチェック済みマーカーが既にあれば、permission_mode や作業ディレクトリに依らず
+# 更新時刻を新しくして終える。使用中の session のマーカーを、SessionStart の古いマーカーの削除
+# (lib/state-dir.sh、7 日) で消さないため。置き場所が無ければ作らない。失敗は無視する。
+if EXISTING_MARKER_DIR=$(agent_discipline_existing_state_dir markers) \
+  && [ -f "$EXISTING_MARKER_DIR/${SESSION_ID}.checked" ]; then
+  touch "$EXISTING_MARKER_DIR/${SESSION_ID}.checked" 2>/dev/null
+  exit 0
+fi
+
+if ! is_agent_discipline_autonomous_mode "$PERMISSION_MODE" || [ -z "$CWD" ]; then
   exit 0
 fi
 
@@ -69,9 +82,6 @@ fi
 MARKER_DIR=$(agent_discipline_prepare_state_dir markers) || exit 0
 MARKER_FILE="$MARKER_DIR/${SESSION_ID}.checked"
 if [ -f "$MARKER_FILE" ]; then
-  # 使用中の session のマーカーを、SessionStart の古いマーカーの削除 (7 日) で消さないよう、
-  # 更新時刻を新しくする。失敗は無視する。
-  touch "$MARKER_FILE" 2>/dev/null
   exit 0
 fi
 

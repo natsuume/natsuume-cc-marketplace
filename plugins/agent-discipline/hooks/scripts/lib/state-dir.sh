@@ -31,8 +31,9 @@ agent_discipline_state_base() {
 }
 
 # agent_discipline_prepare_state_dir NAME
-#   `<base>/NAME` を、無ければ実行ユーザーだけが読み書きできる権限 (umask 077) で作り、そのパスを
-#   標準出力に書く。置き場所を決められないとき、作れないとき、書き込めないか中に入れない (実行権限が
+#   `<base>/NAME` を、無ければ実行ユーザーだけが読み書きできる権限で作り、そのパスを標準出力に
+#   書く。親ディレクトリに既定の ACL があると umask は効かないため、作った後に `<base>` と
+#   `<base>/NAME` を chmod 700 する (ACL のマスクが絞られ、名前付きのエントリも効かなくなる)。置き場所を決められないとき、作れないとき、書き込めないか中に入れない (実行権限が
 #   無い) ときは 1 を返す。
 agent_discipline_prepare_state_dir() {
   local base dir
@@ -40,6 +41,7 @@ agent_discipline_prepare_state_dir() {
   dir="$base/$1"
   if [ ! -d "$dir" ]; then
     (umask 077 && mkdir -p "$dir") 2>/dev/null || return 1
+    chmod 700 "$base" "$dir" 2>/dev/null || return 1
   fi
   [ -d "$dir" ] && [ -w "$dir" ] && [ -x "$dir" ] || return 1
   printf '%s\n' "$dir"
@@ -58,16 +60,17 @@ agent_discipline_existing_state_dir() {
 
 # agent_discipline_prune_state_markers
 #   `<base>/state/` と `<base>/markers/` の直下にある自分の名前のファイル (`delivered-*` と
-#   `*.checked`) のうち、更新から 7 日より経ったもの (find の -mtime +7) を消す。それ以外の
+#   `*.checked`) のうち、更新から 7 日 (10,080 分) より経ったものを消す。日単位の -mtime は GNU が
+#   経過日数を切り捨てるため、分単位の -mmin で判断する。それ以外の
 #   ファイルとディレクトリには触れない。削除の失敗は無視する。check-uncommitted-on-session-start.sh
-#   のチェック済みマーカーは、使用中の session では更新時刻が新しくなるため消えない。配送済み
+#   のチェック済みマーカーは、使用中の session ではプロンプトのたびに更新時刻が新しくなるため消えない。配送済み
 #   マーカーは消えても、もう一度配送されるだけで済む。
 agent_discipline_prune_state_markers() {
   local name dir
   for name in state markers; do
     dir=$(agent_discipline_existing_state_dir "$name") || continue
     find "$dir" -mindepth 1 -maxdepth 1 -type f \
-      \( -name 'delivered-*' -o -name '*.checked' \) -mtime +7 \
+      \( -name 'delivered-*' -o -name '*.checked' \) -mmin +10080 \
       -exec rm -f {} + 2>/dev/null
   done
   return 0
