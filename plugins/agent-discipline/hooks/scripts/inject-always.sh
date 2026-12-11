@@ -126,6 +126,16 @@ if [ -n "$SAFE_SESSION_ID" ] && STATE_DIR=$(agent_discipline_existing_state_dir 
     2>/dev/null
 fi
 
+# 再開した session のチェック済みマーカーを、下の古いマーカーの削除で消さないよう、更新時刻を
+# 新しくする。名前は check-uncommitted-on-session-start.sh と同じく、session_id を英数と
+# ハイフンだけにしたもの。マーカーが無いときと、置き場所が無いときは何もしない。
+if [ -n "$SESSION_ID" ] && MARKERS_DIR=$(agent_discipline_existing_state_dir markers); then
+  CHECKED_SESSION_ID=$(printf '%s' "$SESSION_ID" | tr -dc 'a-zA-Z0-9-')
+  if [ -n "$CHECKED_SESSION_ID" ] && [ -f "$MARKERS_DIR/$CHECKED_SESSION_ID.checked" ]; then
+    touch "$MARKERS_DIR/$CHECKED_SESSION_ID.checked" 2>/dev/null
+  fi
+fi
+
 # 更新から 7 日より経った自分の名前のマーカーを消す (置き場所は再起動で消えないため)。
 agent_discipline_prune_state_markers
 
