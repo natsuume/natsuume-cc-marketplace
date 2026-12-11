@@ -69,6 +69,9 @@ fi
 MARKER_DIR=$(agent_discipline_prepare_state_dir markers) || exit 0
 MARKER_FILE="$MARKER_DIR/${SESSION_ID}.checked"
 if [ -f "$MARKER_FILE" ]; then
+  # 使用中の session のマーカーを、SessionStart の古いマーカーの削除 (7 日) で消さないよう、
+  # 更新時刻を新しくする。失敗は無視する。
+  touch "$MARKER_FILE" 2>/dev/null
   exit 0
 fi
 

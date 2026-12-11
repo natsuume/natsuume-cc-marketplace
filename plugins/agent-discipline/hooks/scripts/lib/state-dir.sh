@@ -32,7 +32,8 @@ agent_discipline_state_base() {
 
 # agent_discipline_prepare_state_dir NAME
 #   `<base>/NAME` を、無ければ実行ユーザーだけが読み書きできる権限 (umask 077) で作り、そのパスを
-#   標準出力に書く。置き場所を決められないとき、作れないとき、書き込めないときは 1 を返す。
+#   標準出力に書く。置き場所を決められないとき、作れないとき、書き込めないか中に入れない (実行権限が
+#   無い) ときは 1 を返す。
 agent_discipline_prepare_state_dir() {
   local base dir
   base=$(agent_discipline_state_base) || return 1
@@ -40,24 +41,27 @@ agent_discipline_prepare_state_dir() {
   if [ ! -d "$dir" ]; then
     (umask 077 && mkdir -p "$dir") 2>/dev/null || return 1
   fi
-  [ -d "$dir" ] && [ -w "$dir" ] || return 1
+  [ -d "$dir" ] && [ -w "$dir" ] && [ -x "$dir" ] || return 1
   printf '%s\n' "$dir"
 }
 
 # agent_discipline_existing_state_dir NAME
-#   `<base>/NAME` が既にあり書き込めれば、そのパスを標準出力に書く。作らない。無ければ 1 を返す。
+#   `<base>/NAME` が既にあり、書き込めて中に入れれば、そのパスを標準出力に書く。作らない。
+#   無ければ 1 を返す。
 agent_discipline_existing_state_dir() {
   local base dir
   base=$(agent_discipline_state_base) || return 1
   dir="$base/$1"
-  [ -d "$dir" ] && [ -w "$dir" ] || return 1
+  [ -d "$dir" ] && [ -w "$dir" ] && [ -x "$dir" ] || return 1
   printf '%s\n' "$dir"
 }
 
 # agent_discipline_prune_state_markers
 #   `<base>/state/` と `<base>/markers/` の直下にある自分の名前のファイル (`delivered-*` と
 #   `*.checked`) のうち、更新から 7 日より経ったもの (find の -mtime +7) を消す。それ以外の
-#   ファイルとディレクトリには触れない。削除の失敗は無視する。
+#   ファイルとディレクトリには触れない。削除の失敗は無視する。check-uncommitted-on-session-start.sh
+#   のチェック済みマーカーは、使用中の session では更新時刻が新しくなるため消えない。配送済み
+#   マーカーは消えても、もう一度配送されるだけで済む。
 agent_discipline_prune_state_markers() {
   local name dir
   for name in state markers; do
