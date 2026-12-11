@@ -85,7 +85,10 @@ class AgentDisciplineTemporaryRulesTest(unittest.TestCase):
             (prompts / "10-initial.md").write_text("initial rule\n", encoding="utf-8")
 
             script = plugin / "hooks" / "scripts" / "inject-temporary.sh"
-            env = {"TMPDIR": str(temp / "state-root")}
+            env = {
+                "TMPDIR": str(temp / "tmp-root"),
+                "XDG_STATE_HOME": str(temp / "state-root"),
+            }
             session_id = "temporary/catch-up session"
             session_start = self.run_hook(
                 script,
@@ -189,7 +192,7 @@ class AgentDisciplineTemporaryRulesTest(unittest.TestCase):
                     "hook_event_name": "UserPromptSubmit",
                     "session_id": "marker-write-failure",
                 },
-                env={"TMPDIR": str(blocked_tmpdir)},
+                env={"XDG_STATE_HOME": str(blocked_tmpdir)},
             )
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual("", result.stdout)
@@ -201,16 +204,23 @@ class AgentDisciplineTemporaryRulesTest(unittest.TestCase):
             "cwd": str(ROOT),
         }
 
-        for mode, should_emit in (
-            ("auto", True),
-            ("default", False),
-            ("plan", False),
-            ("acceptEdits", False),
-            ("bypassPermissions", False),
-        ):
-            with self.subTest(mode=mode):
-                result = self.run_hook(INJECT_AUTO, {**base_payload, "permission_mode": mode})
-                self.assertEqual(should_emit, bool(result.stdout.strip()), result.stderr)
+        # inject-auto.sh は配送済みマーカーを XDG_STATE_HOME 配下に書くため、実環境の
+        # ホームを汚さず、前回の実行で残ったマーカーにも左右されないよう隔離する。
+        with tempfile.TemporaryDirectory() as tempdir:
+            for mode, should_emit in (
+                ("auto", True),
+                ("default", False),
+                ("plan", False),
+                ("acceptEdits", False),
+                ("bypassPermissions", False),
+            ):
+                with self.subTest(mode=mode):
+                    result = self.run_hook(
+                        INJECT_AUTO,
+                        {**base_payload, "permission_mode": mode},
+                        env={"TMPDIR": tempdir, "XDG_STATE_HOME": tempdir},
+                    )
+                    self.assertEqual(should_emit, bool(result.stdout.strip()), result.stderr)
 
     def test_uncommitted_check_emits_only_for_claude_auto(self) -> None:
         with tempfile.TemporaryDirectory() as repository, tempfile.TemporaryDirectory() as tempdir:
@@ -221,7 +231,7 @@ class AgentDisciplineTemporaryRulesTest(unittest.TestCase):
                 "hook_event_name": "UserPromptSubmit",
                 "cwd": str(repo),
             }
-            env = {"TMPDIR": tempdir}
+            env = {"TMPDIR": tempdir, "XDG_STATE_HOME": tempdir}
 
             for mode in (
                 "default",

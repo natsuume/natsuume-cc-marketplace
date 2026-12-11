@@ -15,10 +15,14 @@
 #
 # ## 配送済みマーカーの削除
 #
-# UserPromptSubmit 側の配送済みマーカー (`${TMPDIR:-/tmp}/agent-discipline-state/` 配下の
-# `delivered-rules-2-<session_id>` / `delivered-rules-3-<session_id>`) を、session_id が
-# 非空なら SessionStart のたびに無条件で削除する (`startup` 以外に `resume` / `clear` / `compact` でも発火するため、
-# 全要素を毎回再配送する)。
+# UserPromptSubmit 側の配送済みマーカー (`${XDG_STATE_HOME:-$HOME/.local/state}/agent-discipline/state/`
+# 配下の `delivered-rules-2-<session_id>` / `delivered-rules-3-<session_id>` と、inject-auto.sh の
+# `delivered-auto-<session_id>`) を、session_id が非空なら SessionStart のたびに削除する
+# (`startup` 以外に `resume` / `clear` / `compact` でも発火するため、全要素を毎回再配送する)。
+# 置き場所を決められないとき、またはディレクトリが無いとき (lib/state-dir.sh、#574) は削除しない。
+#
+# 置き場所は再起動で消えないため、SessionStart のたびに、更新から 7 日より経った自分の名前の
+# マーカーも消す (lib/state-dir.sh の agent_discipline_prune_state_markers)。
 #
 # ## 自己修復指示
 #
@@ -103,22 +107,38 @@ if [ -n "$SESSION_ID" ]; then
   SAFE_SESSION_ID=$(printf '%s' "$SESSION_ID" | tr -cd 'A-Za-z0-9._-')
 fi
 
-STATE_DIR="${TMPDIR:-/tmp}/agent-discipline-state"
+SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
+if [ -z "$SCRIPT_DIR" ] || [ ! -r "$SCRIPT_DIR/lib/prompt-body.sh" ] \
+  || [ ! -r "$SCRIPT_DIR/lib/state-dir.sh" ]; then
+  exit 0
+fi
+# shellcheck source=plugins/agent-discipline/hooks/scripts/lib/state-dir.sh
+source "$SCRIPT_DIR/lib/state-dir.sh" || exit 0
 
-# SessionStart のたびに、UserPromptSubmit 側の配送済みマーカーを無条件で削除する
+# SessionStart のたびに、UserPromptSubmit 側の配送済みマーカーを削除する
 # (resume / clear / compact のたびに全要素を再配送するため)。
-# state dir が無い場合も rm -f は無害に no-op する。
-if [ -n "$SAFE_SESSION_ID" ]; then
+# 置き場所を決められないとき、または state dir が無いときは何も消さない。
+if [ -n "$SAFE_SESSION_ID" ] && STATE_DIR=$(agent_discipline_existing_state_dir state); then
   rm -f \
     "$STATE_DIR/delivered-rules-2-$SAFE_SESSION_ID" \
     "$STATE_DIR/delivered-rules-3-$SAFE_SESSION_ID" \
+    "$STATE_DIR/delivered-auto-$SAFE_SESSION_ID" \
     2>/dev/null
 fi
 
-SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
-if [ -z "$SCRIPT_DIR" ] || [ ! -r "$SCRIPT_DIR/lib/prompt-body.sh" ]; then
-  exit 0
+# 再開した session のチェック済みマーカーを、下の古いマーカーの削除で消さないよう、更新時刻を
+# 新しくする。名前は check-uncommitted-on-session-start.sh と同じく、session_id を英数と
+# ハイフンだけにしたもの。マーカーが無いときと、置き場所が無いときは何もしない。
+if [ -n "$SESSION_ID" ] && MARKERS_DIR=$(agent_discipline_existing_state_dir markers); then
+  CHECKED_SESSION_ID=$(printf '%s' "$SESSION_ID" | tr -dc 'a-zA-Z0-9-')
+  if [ -n "$CHECKED_SESSION_ID" ] && [ -f "$MARKERS_DIR/$CHECKED_SESSION_ID.checked" ]; then
+    touch "$MARKERS_DIR/$CHECKED_SESSION_ID.checked" 2>/dev/null
+  fi
 fi
+
+# 更新から 7 日より経った自分の名前のマーカーを消す (置き場所は再起動で消えないため)。
+agent_discipline_prune_state_markers
+
 # shellcheck source=plugins/agent-discipline/hooks/scripts/lib/prompt-body.sh
 source "$SCRIPT_DIR/lib/prompt-body.sh" || exit 0
 

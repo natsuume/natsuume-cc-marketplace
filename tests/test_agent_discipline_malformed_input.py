@@ -31,7 +31,11 @@ class AgentDisciplineMalformedInputTest(unittest.TestCase):
                         result = subprocess.run(
                             ["/bin/bash", str(script)],
                             cwd=ROOT,
-                            env={**os.environ, "TMPDIR": tempdir},
+                            env={
+                                **os.environ,
+                                "TMPDIR": tempdir,
+                                "XDG_STATE_HOME": tempdir,
+                            },
                             input=MALFORMED_PAYLOAD,
                             text=True,
                             capture_output=True,

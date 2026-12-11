@@ -18,8 +18,9 @@
 #
 # ## 配送済みマーカー
 #
-# マーカー `${TMPDIR:-/tmp}/agent-discipline-state/delivered-rules-<n>-<session_id>` が
-# 存在すれば即 exit 0 (毎プロンプトのオーバーヘッドをファイル存在チェック 1 回に抑える)。
+# マーカー `${XDG_STATE_HOME:-$HOME/.local/state}/agent-discipline/state/delivered-rules-<n>-<session_id>`
+# が存在すれば即 exit 0 (毎プロンプトのオーバーヘッドを、置き場所の確認とファイル存在チェックに
+# 抑える)。
 # マーカー不在時は always-<n>.md の本文 (先頭の保守者向け HTML コメントと直後の空行を除く。
 # lib/prompt-body.sh) を配送し、マーカーを書く。マーカーは
 # inject-always.sh が SessionStart のたびに削除する。
@@ -27,6 +28,9 @@
 # マーカーの書き込みは注入本文と出力 JSON の生成に成功した後に行う (先にマーカーを書くと、
 # 本文読取失敗時に当該要素が session 中永久欠落する)。マーカー自体の書込も同一ディレクトリ内
 # temp file → mv の atomic 書込にする。
+#
+# マーカーの置き場所を決められないとき、または作れないとき (lib/state-dir.sh、#574) は、
+# マーカーを読み書きせず毎プロンプト配送する (配送が止まらないようにするため)。
 #
 # ## part 3 のプレースホルダ
 #
@@ -89,19 +93,24 @@ if [ -z "$SAFE_SESSION_ID" ]; then
   exit 0
 fi
 
-STATE_DIR="${TMPDIR:-/tmp}/agent-discipline-state"
-MARKER="$STATE_DIR/delivered-rules-$PART-$SAFE_SESSION_ID"
-
-if [ -f "$MARKER" ]; then
-  exit 0
-fi
-
 SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
-if [ -z "$SCRIPT_DIR" ] || [ ! -r "$SCRIPT_DIR/lib/prompt-body.sh" ]; then
+if [ -z "$SCRIPT_DIR" ] || [ ! -r "$SCRIPT_DIR/lib/prompt-body.sh" ] \
+  || [ ! -r "$SCRIPT_DIR/lib/state-dir.sh" ]; then
   exit 0
 fi
 # shellcheck source=plugins/agent-discipline/hooks/scripts/lib/prompt-body.sh
 source "$SCRIPT_DIR/lib/prompt-body.sh" || exit 0
+# shellcheck source=plugins/agent-discipline/hooks/scripts/lib/state-dir.sh
+source "$SCRIPT_DIR/lib/state-dir.sh" || exit 0
+
+MARKER=""
+if STATE_DIR=$(agent_discipline_prepare_state_dir state); then
+  MARKER="$STATE_DIR/delivered-rules-$PART-$SAFE_SESSION_ID"
+fi
+
+if [ -n "$MARKER" ] && [ -f "$MARKER" ]; then
+  exit 0
+fi
 
 PROMPTS_DIR=$(cd "$(dirname "$0")/../prompts" 2>/dev/null && pwd)
 CONTEXT=$(read_agent_discipline_prompt "$PROMPTS_DIR/always-$PART.md")
@@ -169,7 +178,7 @@ printf '%s\n' "$OUTPUT"
 
 # 注入本文と出力 JSON の生成に成功した後にのみマーカーを atomic に書く。書込失敗は無視する
 # (次プロンプトで再試行)。
-if mkdir -p "$STATE_DIR" 2>/dev/null; then
+if [ -n "$MARKER" ]; then
   TMP_MARKER="$MARKER.tmp.$$"
   # 2>/dev/null は「>」より前に置く (bash の出力リダイレクト失敗は後置の 2>/dev/null では
   # 抑制できないため、無音 fail-open のため先に stderr を /dev/null へ向ける)。

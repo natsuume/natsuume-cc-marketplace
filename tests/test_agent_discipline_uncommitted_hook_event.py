@@ -53,7 +53,11 @@ class UncommittedHookEventNameTest(unittest.TestCase):
         return subprocess.run(
             ["/bin/bash", str(script)],
             cwd=ROOT,
-            env={**os.environ, "TMPDIR": str(self.marker_tmpdir)},
+            env={
+                **os.environ,
+                "TMPDIR": str(self.marker_tmpdir),
+                "XDG_STATE_HOME": str(self.marker_tmpdir),
+            },
             input=json.dumps(body),
             text=True,
             capture_output=True,

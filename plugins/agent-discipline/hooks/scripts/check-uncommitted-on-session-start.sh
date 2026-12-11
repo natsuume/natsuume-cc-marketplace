@@ -38,12 +38,15 @@ fi
 
 # permission_mode が literal auto のときだけ配送する。
 SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
-if [ -z "$SCRIPT_DIR" ] || [ ! -r "$SCRIPT_DIR/lib/permission-mode.sh" ]; then
+if [ -z "$SCRIPT_DIR" ] || [ ! -r "$SCRIPT_DIR/lib/permission-mode.sh" ] \
+  || [ ! -r "$SCRIPT_DIR/lib/state-dir.sh" ]; then
   exit 0
 fi
 # shellcheck source=plugins/agent-discipline/hooks/scripts/lib/permission-mode.sh
 source "$SCRIPT_DIR/lib/permission-mode.sh" || exit 0
-if ! is_agent_discipline_autonomous_mode "$PERMISSION_MODE" || [ -z "$RAW_SESSION_ID" ] || [ -z "$CWD" ]; then
+# shellcheck source=plugins/agent-discipline/hooks/scripts/lib/state-dir.sh
+source "$SCRIPT_DIR/lib/state-dir.sh" || exit 0
+if [ -z "$RAW_SESSION_ID" ]; then
   exit 0
 fi
 
@@ -54,18 +57,33 @@ if [ -z "$SESSION_ID" ]; then
   exit 0
 fi
 
+# この session のチェック済みマーカーが既にあれば、permission_mode や作業ディレクトリに依らず
+# 更新時刻を新しくして終える。使用中の session のマーカーを、SessionStart の古いマーカーの削除
+# (lib/state-dir.sh、7 日) で消さないため。置き場所が無ければ作らない。失敗は無視する。
+if EXISTING_MARKER_DIR=$(agent_discipline_existing_state_dir markers) \
+  && [ -f "$EXISTING_MARKER_DIR/${SESSION_ID}.checked" ]; then
+  touch "$EXISTING_MARKER_DIR/${SESSION_ID}.checked" 2>/dev/null
+  exit 0
+fi
+
+if ! is_agent_discipline_autonomous_mode "$PERMISSION_MODE" || [ -z "$CWD" ]; then
+  exit 0
+fi
+
 # git work-tree でなければ対象外 (bare リポジトリや worktree 不在は除外)
 if ! git -C "$CWD" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   exit 0
 fi
 
 # session ごとに 1 回だけ発火させるためのマーカー
-MARKER_DIR="${TMPDIR:-/tmp}/agent-discipline-markers"
+# (`${XDG_STATE_HOME:-$HOME/.local/state}/agent-discipline/markers/<session_id>.checked`)。
+# 置き場所を決められないとき、または作れないとき (lib/state-dir.sh、#574) は警告しない
+# (マーカー無しで警告すると毎プロンプトで再発火するため。下記の touch 失敗時と同じ扱い)。
+MARKER_DIR=$(agent_discipline_prepare_state_dir markers) || exit 0
 MARKER_FILE="$MARKER_DIR/${SESSION_ID}.checked"
 if [ -f "$MARKER_FILE" ]; then
   exit 0
 fi
-mkdir -p "$MARKER_DIR" 2>/dev/null || exit 0
 
 # git status を走らせる前にマーカーを置く。失敗したら警告自体を出さない
 # (マーカー無しで警告すると、毎プロンプトで再発火するループ事故になる)。

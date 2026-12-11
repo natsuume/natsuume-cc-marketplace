@@ -40,12 +40,13 @@
 # - jq 不在
 # - stdin が不正 JSON / hook_event_name が空 / 未対応 event
 # - UserPromptSubmit で session_id が空、または sanitize 後に空
-# - state directory / 配送済み集合の atomic 書込に失敗
+# - UserPromptSubmit で、state directory の置き場所を決められない、作れない
+#   (lib/state-dir.sh、#574)、または配送済み集合の atomic 書込に失敗
 # - hooks/prompts/temporary/ ディレクトリ不在
 # - temporary/*.md が 0 件、連結結果が空、または全件配送済み
 #
-# SessionStart で session_id が空 (または sanitize 後に空) の場合は、配送済み集合を記録
-# せず (marker 無しで) 全件を注入する。
+# SessionStart で session_id が空 (または sanitize 後に空) の場合と、state directory の
+# 置き場所を決められないか作れない場合は、配送済み集合を記録せず (marker 無しで) 全件を注入する。
 # UserPromptSubmit は marker が無いと再送を防げないため、同じ条件では配送しない。正常な
 # hook input では session_id があり、配送済み集合の atomic 書込に成功した後にのみ出力する。
 
@@ -82,11 +83,14 @@ case "$HOOK_EVENT" in
 esac
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
-if [ -z "$SCRIPT_DIR" ] || [ ! -r "$SCRIPT_DIR/lib/prompt-body.sh" ]; then
+if [ -z "$SCRIPT_DIR" ] || [ ! -r "$SCRIPT_DIR/lib/prompt-body.sh" ] \
+  || [ ! -r "$SCRIPT_DIR/lib/state-dir.sh" ]; then
   exit 0
 fi
 # shellcheck source=plugins/agent-discipline/hooks/scripts/lib/prompt-body.sh
 source "$SCRIPT_DIR/lib/prompt-body.sh" || exit 0
+# shellcheck source=plugins/agent-discipline/hooks/scripts/lib/state-dir.sh
+source "$SCRIPT_DIR/lib/state-dir.sh" || exit 0
 
 PROMPTS_DIR=$(cd "$(dirname "$0")/../prompts" 2>/dev/null && pwd)
 TEMPORARY_DIR="$PROMPTS_DIR/temporary"
@@ -113,14 +117,22 @@ if [ -n "$SESSION_ID" ]; then
 fi
 
 if [ "$MARKER_ENABLED" -eq 1 ]; then
-  STATE_DIR="${TMPDIR:-/tmp}/agent-discipline-state"
+  # 配送済み集合は `${XDG_STATE_HOME:-$HOME/.local/state}/agent-discipline/state/` に置く。
+  # 置き場所を決められないとき、または作れないとき (lib/state-dir.sh、#574) は、session_id が
+  # 使えない入力と同じ扱いにする。UserPromptSubmit は無音終了し、SessionStart はマーカーを
+  # 使わず全件配送する。
+  if ! STATE_DIR=$(agent_discipline_prepare_state_dir state); then
+    if [ "$HOOK_EVENT" = "UserPromptSubmit" ]; then
+      exit 0
+    fi
+    MARKER_ENABLED=0
+  fi
+fi
+
+if [ "$MARKER_ENABLED" -eq 1 ]; then
   DELIVERED_FILE="$STATE_DIR/delivered-temporary-$SAFE_SESSION_ID"
   NEXT_DELIVERED_FILE="$DELIVERED_FILE.tmp.$$"
   umask 077
-
-  if ! mkdir -p "$STATE_DIR" 2>/dev/null; then
-    exit 0
-  fi
 
   if [ "$HOOK_EVENT" = "UserPromptSubmit" ] && [ -f "$DELIVERED_FILE" ]; then
     if ! cp "$DELIVERED_FILE" "$NEXT_DELIVERED_FILE" 2>/dev/null; then

@@ -4,7 +4,7 @@ Claude Code の振る舞い規律 (= agent としての discipline) を配送す
 
 ## バージョン
 
-v7.0.0
+v7.1.0
 ## 概要
 
 Claude Code に「個人の開発スタイル」を一括で適用するための plugin です。機能ごとに別 plugin に分けず、1 plugin 内に複数のルール群を集約することで、個人 marketplace の plugin 数肥大化を抑えます。
@@ -61,7 +61,7 @@ claude plugin install agent-discipline@natsuume-plugins
 - 常時ルールの part 1/3 (`always-1.md`) を、配送メモと組み合わせて `additionalContext` として注入する。組み立て順は、自己修復指示 (persisted-output として退避された場合に退避ファイルを Read で全文読了させる 1 文、スクリプト内定数 `SELF_HEAL`) + 空行 + `delivery-note.md` + 改行 + 実行時に解決した prompts ディレクトリの絶対パス 1 行 (`(参照パス) <prompts dir>`) + 空行 + `always-1.md`
 - 注入内容はメインセッションのモデルに依らず同一である。stdin (hook input JSON) から読むのは `hook_event_name` と `session_id` のみで、`.model` と `transcript_path` は読まない
 - 残りの part (`always-2.md` / `always-3.md`) は本スクリプトの責務外で、UserPromptSubmit の `inject-rules-part.sh` が個別要素として配送する
-- **配送済みマーカーのリセット**: `session_id` が非空なら、UserPromptSubmit 側の配送済みマーカー (`${TMPDIR:-/tmp}/agent-discipline-state/` 配下の `delivered-rules-2-<sid>` / `delivered-rules-3-<sid>`) を SessionStart のたびに無条件で削除する (`resume` / `clear` / `compact` でも全要素を再配送するため)
+- **配送済みマーカーのリセット**: `session_id` が非空なら、UserPromptSubmit 側の配送済みマーカー (`${XDG_STATE_HOME:-$HOME/.local/state}/agent-discipline/state/` 配下の `delivered-rules-2-<sid>` / `delivered-rules-3-<sid>` / `delivered-auto-<sid>`) を SessionStart のたびに削除する (`resume` / `clear` / `compact` でも全要素を再配送するため)。あわせて、更新から 7 日より経った自分の名前のマーカーを消す (制約の節を参照)
 - **8K ガード**: additionalContext を組み立てた後の全文文字数を計測し、8,000 字を超える場合は (i) 実パス行を落として再計測 → (ii) それでも超える場合は delivery-note 全体を落として再計測、の順で段階的に縮退する。自己修復指示とルール本文 (`always-1.md`) はいかなる場合も落とさない。文字数は bash 組み込みの `${#変数}` で数えるため hook を実行する環境の locale に従い、UTF-8 locale では文字数、C / POSIX 等の単一バイト locale ではバイト数になる (単一バイト locale では、日本語の payload がバイト数で 8,000 を超えると縮退が発動する)。`wc -m` 等の外部コマンドは locale の扱いが実装 (GNU / BSD / uutils coreutils) によって異なるため使わない
 - `SessionStart` は `startup` 以外に `resume` / `clear` / `compact` でも発火するため同一セッション内で複数回呼ばれる可能性があるが、注入内容は static なので重複しても害は無い (毎回コンテキストトークンを再消費する点に留意)
 - 入力 JSON から `hook_event_name` を読み取り `hookSpecificOutput.hookEventName` に同じ値を設定 (誤った既定値で別 event の文脈に誘導しないため)
@@ -89,10 +89,10 @@ claude plugin install agent-discipline@natsuume-plugins
 
 **動作**:
 
-- `SessionStart` では `hooks/prompts/temporary/*.md` の非空ファイルをファイル名の辞書順 (`LC_ALL=C`) で連結し、1 つの `additionalContext` として全件配送する。同時にファイル名の POSIX `cksum` (CRC + byte length) を session ごとの配送済み集合 `${TMPDIR:-/tmp}/agent-discipline-state/delivered-temporary-<session_id>` へ atomic に記録する
+- `SessionStart` では `hooks/prompts/temporary/*.md` の非空ファイルをファイル名の辞書順 (`LC_ALL=C`) で連結し、1 つの `additionalContext` として全件配送する。同時にファイル名の POSIX `cksum` (CRC + byte length) を session ごとの配送済み集合 `${XDG_STATE_HOME:-$HOME/.local/state}/agent-discipline/state/delivered-temporary-<session_id>` へ atomic に記録する
 - `UserPromptSubmit` では配送済み集合に無い非空 md だけを同じ順序で連結し、追加後の最初のプロンプト処理時に one-shot 配送する。配送済み集合は本文 hash ではなくファイル名単位なので、temporary rule の lifecycle はファイル追加・削除で管理する
 - SessionStart の全件配送は resume / clear / compact を含めて維持し、その時点の存在ファイルで配送済み集合を置き換える。temporary directory が空なら空集合を記録するため、その後に同名ファイルが追加されても次の UserPromptSubmit で配送できる
-- `agent_id` 付き UserPromptSubmit は subagent 経路として無音終了し、配送済み集合も変更しない。`jq` 不在 / 不正 JSON / session_id 不正 / state directory または atomic marker 書込失敗 / 全件配送済み / directory が空の場合も無音 `exit 0` する
+- `agent_id` 付き UserPromptSubmit は subagent 経路として無音終了し、配送済み集合も変更しない。`jq` 不在 / 不正 JSON / session_id 不正 / state directory または atomic marker 書込失敗 / 全件配送済み / directory が空の場合も無音 `exit 0` する。ただし SessionStart で state directory を使えないとき (置き場所を決められない、または作れない) は、marker 無しで全件配送する
 - SessionStart input に session_id が無い異常系では、marker 無しで全件配送する。正常系では出力 JSON を先に生成し、marker 更新に成功した後だけ stdout へ出す
 
 撤去手順: Claude Code 側で AskUserQuestion preview のスクロール問題 (一定行数を超える preview が「hidden XX lines」で隠され、ユーザが全文を確認できない) が修正されたら、`hooks/prompts/temporary/` 配下の md を削除するだけで注入が消えます (スクリプトと hooks.json entry は残っても no-op)。修正されたことは、長い preview を付けた AskUserQuestion を表示し、隠れた部分をスクロールで全文確認できることで確かめます。完全撤去する場合のみ entry・スクリプト・temporary ディレクトリも削除します。いずれの場合も version bump が必要です。
@@ -106,7 +106,7 @@ claude plugin install agent-discipline@natsuume-plugins
 **動作**:
 
 - 常時ルールの part 2/3 または part 3/3 (`always-2.md` / `always-3.md`) の本文そのものを、at-most-once で個別要素の `additionalContext` として配送する。注入内容はメインセッションのモデルに依らず同一である
-- マーカー `${TMPDIR:-/tmp}/agent-discipline-state/delivered-rules-<n>-<session_id>` が存在すれば即 `exit 0` (毎プロンプトのオーバーヘッドをファイル存在チェックのみに抑える)
+- マーカー `${XDG_STATE_HOME:-$HOME/.local/state}/agent-discipline/state/delivered-rules-<n>-<session_id>` が存在すれば即 `exit 0` (毎プロンプトのオーバーヘッドを、置き場所の確認とファイル存在チェックに抑える)
 - part 3 の配送時だけ、本文の `{{CLAIM_ISSUE_SCRIPT_PATH}}` を `skills/issue-start/scripts/claim-issue.sh` の正規化した絶対パス (`..` を含まない) に置き換える。スクリプトが無い場合は、プレースホルダを含む行全体を「claim 用のスクリプトが見つからないため、issue への着手をせずユーザーに報告する。」に置き換え、part 3 の他の rule はそのまま配送する。パスに awk・正規表現のメタ文字が含まれてもそのまま埋め込み、プレースホルダを囲む single quote に合わせてパスの `'` は `'\''` に置き換える
 - マーカー不在時は `always-<n>.md` を注入し、出力 JSON の生成に成功した後でマーカーを書く (先にマーカーを書くと、本文読取失敗時に当該要素が session 中永久欠落する)。マーカーの書込は同一ディレクトリ内 temp file → `mv` の atomic 書込にする
 - `jq` 不在 / 不正 JSON 入力 / `hook_event_name` か `session_id` が空の場合は無音 `exit 0`。`always-<n>.md` が読めない・空の場合と、part 3 のプレースホルダの置き換えが失敗した場合も無音 `exit 0` でマーカーは書かない (次プロンプトで再試行)
@@ -119,6 +119,11 @@ claude plugin install agent-discipline@natsuume-plugins
 **動作**:
 
 - 入力 JSON から `permission_mode` を読み取り、`"auto"` のときだけ `additionalContext` を出力する
+- session ごとに 1 回だけ配送する
+  - 出力 JSON の生成に成功した後で配送済みマーカー `${XDG_STATE_HOME:-$HOME/.local/state}/agent-discipline/state/delivered-auto-<session_id>` を書き、マーカーがあれば何も出力しない
+  - マーカーは auto 以外のプロンプトで削除する (auto へ戻したときに再配送するため)。`inject-always.sh` も `SessionStart` (`compact` / `clear` / `resume` を含む) のたびに削除する
+  - `session_id` が無い入力と `agent_id` 付きの入力 (subagent 経路) では、マーカーを使わず毎回配送する
+  - マーカーは会話の内容を見ず、出力した時点で書く。会話を巻き戻して配送したプロンプトより前に戻った場合や、同じプロンプトを別の hook が拒否した場合もマーカーは残り、再配送しない。そのときは auto 以外の permission_mode でプロンプトを 1 回送ってから auto に戻すと (マーカーが消えるため)、次の auto のプロンプトで再配送される
 - 正規化ロジックは `hooks/scripts/lib/permission-mode.sh` を `check-uncommitted-on-session-start.sh` と共有し、2 経路の判定 drift を防ぐ
 - `hook_event_name` を入力からそのまま読み取り `hookSpecificOutput.hookEventName` に同じ値を設定
 - `jq` 不在 / 不正 JSON 入力ではすべて無音 `exit 0` (フェイルセーフ)
@@ -126,7 +131,7 @@ claude plugin install agent-discipline@natsuume-plugins
 **なぜ `UserPromptSubmit` か (SessionStart ではなく)**:
 
 - `permission_mode` の動的判定が必要。 ユーザは session 中に `/permissions` 等で auto を on/off できるが、 SessionStart は session 開始時の値しか見えない。 `UserPromptSubmit` は毎ターン input に最新の `permission_mode` が乗る
-- after 系の自走方針は long-running session で薄れると致命的 (= 自走パイプラインが停止する) なので、 per-turn 再注入で方針を維持する
+- auto 以外から auto に戻したときに方針を配送し直すには、プロンプトごとに `permission_mode` を見る必要がある。auto の間の再注入は、配送済みマーカーで session ごとに 1 回に抑える
 
 **注入内容の要約**:
 
@@ -216,7 +221,7 @@ prompt 内の early return (「対象 command 以外は即 ok:true」) だけで
 **動作**:
 
 - literal `auto` セッションで cwd に未コミット変更がある場合、**agent にその出所分析と分類確認を要求**する `additionalContext` を注入する
-- session ごとに 1 回だけ発火するよう `${TMPDIR:-/tmp}/agent-discipline-markers/<session_id>.checked` でマーカー管理
+- session ごとに 1 回だけ発火するよう `${XDG_STATE_HOME:-$HOME/.local/state}/agent-discipline/markers/<session_id>.checked` でマーカー管理
 - 対象外 permission mode、 git リポジトリ外、 `jq` 不在環境ではすべて無音 `exit 0`
 
 > **発火タイミングの注意**: ファイル名は `-on-session-start` ですが、 `SessionStart` イベントではなく **`UserPromptSubmit` イベント** で発火します (session 内で最初に処理されたプロンプトでのみ動作)。 マーカーは `git status` 実行より前に置かれる (無限ループ回避のための意図的トレードオフ) ため、 **最初のプロンプト時点で worktree が clean だと、 同 session 中に後から発生した未コミット変更は検知しません**。 後続の dirty も拾いたい場合は新しい session を開始してください。
@@ -296,7 +301,7 @@ issue の着手・実装開始フェーズの手順をガイドします: pick-u
 - **対象と分岐**: 対象スクリプト × 分岐 × 期待 (出力あり / 出力なし) の対応表をスクリプト内定数 `CASE_TABLE` として持つ。対象は `inject-always.sh` / `inject-rules-part.sh` (part 2・part 3) / `inject-temporary.sh` / `inject-subagent-rules.sh` / `inject-auto.sh` / `check-uncommitted-on-session-start.sh`。additionalContext を出力しない hook script は検査対象外リスト `EXCLUDED_SCRIPTS` に置く (現在は該当なし)。`inject-rules-part.sh` は初回配送 (出力あり) と配送済みマーカー存在時 (出力なし) の分岐を検査する。`inject-temporary.sh` は `hooks/prompts/temporary/*.md` の実在ファイルを連結した現物を測り、temporary md が 0 件なら「出力なし」を期待する
 - **閾値 (2 段階)**: 要素が 8,000 字 (`PAYLOAD_LIMIT_CHARS`) を超えたら FAIL (exit 1)。7,800 字 (`PAYLOAD_WARN_CHARS`) を超え 8,000 字以下なら WARN を出すが exit code には影響しない。文字数は Unicode code point 数 (`wc -m` を UTF-8 ロケールで実行した値と同じ) で数える
 - **fail-closed**: 対応表で「出力あり」の分岐で出力が無い・JSON として parse できない・`additionalContext` が空、「出力なし」の分岐で出力がある、対象スクリプトが exit 0 以外で終わる、といった場合はサイズ 0 として pass させず FAIL にする。加えて、`hooks.json` の `type: command` エントリと対応表 (と検査対象外リスト `EXCLUDED_SCRIPTS`) を照合し、注入スクリプトの追加・登録解除に対応表が追従していない場合も FAIL にする
-- **隔離**: `mktemp -d` の隔離ディレクトリをケースごとの `TMPDIR` として対象スクリプトを実行し、実システムの `${TMPDIR:-/tmp}/agent-discipline-state` には読み書きしない。隔離ディレクトリは終了時に削除する
+- **隔離**: `mktemp -d` の隔離ディレクトリをケースごとの `TMPDIR` (その下の `state-home/` を `XDG_STATE_HOME`) として対象スクリプトを実行し、実システムの `${XDG_STATE_HOME:-$HOME/.local/state}/agent-discipline` には読み書きしない。隔離ディレクトリは終了時に削除する
 - **引数**: なし。**実行位置**: リポジトリルート。**依存**: `jq` / `git` / `bash`。**exit code**: 全ケース pass (WARN のみを含む場合も) で 0、FAIL が 1 件以上または前提エラーで 1
 - **出力**: ケースごとに `OK:` / `WARN:` / `FAIL:` + 対象スクリプト・ケース ID・実測値 (または不成立理由) を 1 行で出す
 - **実行**: `./plugins/agent-discipline/scripts/lint-payload-size.sh`。POSIX sh で記述しており `dash` でも動作する。`inject-always.sh` のランタイム 8K ガードと同じ判定にするため UTF-8 ロケールで実行する
@@ -319,7 +324,7 @@ issue の着手・実装開始フェーズの手順をガイドします: pick-u
 ### なぜ常時系と auto 系で hook event を分けるか
 
 - **常時系 (inject-always.sh / inject-rules-part.sh)**: before 系 (設計壁打ち / issue 規約) と during 系 (自律作業中の判断境界) と排他系は permission_mode に依らず常に有用なので、 session ごとに 1 回だけ注入する。 part 1/3 は `SessionStart` で、 part 2/3・part 3/3 は `UserPromptSubmit` の最初のプロンプト処理時に配送済みマーカーで at-most-once 配送する (SessionStart のたびにマーカーをリセットして再配送する)。 トークンコストを抑えるため per-turn 再注入はしない
-- **auto 系 (inject-auto.sh)**: after 系 (commit→push→PR→merge 自走パイプライン) は auto でのみ自動注入し、long-running session で薄れないよう `UserPromptSubmit` で per-turn 再注入する
+- **auto 系 (inject-auto.sh)**: after 系 (commit→push→PR→merge 自走パイプライン) は auto でのみ自動注入する。permission_mode はセッションの途中で変わるため `UserPromptSubmit` で判定し、auto の間は配送済みマーカーで session ごとに 1 回だけ配送する (auto 以外のプロンプトと `SessionStart` でマーカーを消し、次の auto のプロンプトで再配送する)
 
 ### 誘導層と検知層の defense-in-depth
 
@@ -408,9 +413,15 @@ agent-discipline/
 - **検知層の model pin は手動メンテナンス**: hook の `model` には alias (`sonnet` 等) を使えず、 完全なモデル ID を書く (alias は存在しないモデル名と同じ扱いになり、 hook が通過扱いになる)。 pin 先の Sonnet を変える場合は、 `hooks/hooks.json` の 4 本の `model` field を手動で同期する
 - **pin 更新後の実機確認**: 存在しないモデル名を pin しても hook はエラーにならないため、 pin を更新したら、 4 本の hook (`gh issue create` / `gh issue edit` / `gh pr create` / `gh pr edit`) それぞれについて、 禁止表現を含む本文で block されることと、 問題の無い本文で通過することを実機で確認する。 GitHub に投稿しないよう、 リポジトリ外の使い捨てディレクトリの `.claude/settings.json` に hooks.json と同じ hook を置き、 PATH の先頭に何もしない偽の `gh` を置いたうえで、 そのディレクトリで `claude -p` に各 command を実行させて hook の判定を見る
 - **check-uncommitted の発火タイミング制約**: 最初のプロンプト時点で worktree が clean だと、 同 session 中に後から発生した未コミット変更は検知しない (上記参照)
-- **配送済みマーカーは OS の tmp cleanup による自然消去のみ**: `${TMPDIR:-/tmp}/agent-discipline-state/` 配下の配送済みマーカーに明示的な保持期間 (retention) 処理は無く、`check-uncommitted-on-session-start.sh` が使う `agent-discipline-markers/` とは別 namespace を使う
+- **マーカーの置き場所と保持期間**: マーカーはユーザーごとの `${XDG_STATE_HOME:-$HOME/.local/state}/agent-discipline/` に置く。配送済みマーカーは `state/`、`check-uncommitted-on-session-start.sh` のチェック済みマーカーは `markers/` に置き、新しく作るディレクトリは、親ディレクトリの既定の ACL に依らず実行ユーザーだけが読み書きできる権限 (700) にする。`XDG_STATE_HOME` が空か相対パスなら `$HOME/.local/state` を使う。置き場所は再起動で消えないため、`inject-always.sh` が SessionStart のたびに、`state/` と `markers/` の直下にある自分の名前のファイル (`delivered-*` と `*.checked`) のうち更新から 7 日 (10,080 分) より経ったものを消す。チェック済みマーカーは、2 回目以降のプロンプトのたびに permission_mode に依らず更新時刻を新しくするので、使用中の session では消えない。7 日より長くプロンプトの無かった session を再開したときは、その session の SessionStart が削除の前に更新時刻を新しくする。ただし、マーカーが 7 日より古くなってから再開するまでの間に別の session が始まっていれば、そのときの削除でマーカーは消えていて、次の auto のプロンプトで未コミット変更を 1 回確認し直す。配送済みマーカーは、長く続く session で消えても、もう一度配送されるだけで済む
+- **置き場所の前提**: ホームは他のユーザーが書き込めない前提で、置き場所の所有者や権限は確かめない。`XDG_STATE_HOME` を他のユーザーと共有する場所に向けた環境と、ホームや `XDG_STATE_HOME` に他のユーザーへ読取か書込を許す継承 ACL がある環境は対象外とする (新しく作る `agent-discipline/` と `state/`・`markers/` は 700 にするが、途中のディレクトリ、macOS の継承 ACL、作成から chmod までの間に中断したときの権限までは扱わない)。ホームや `XDG_STATE_HOME` が Git の作業ツリーの中にあり、置き場所を無視する設定 (`.gitignore` 等) が無い環境も対象外とする。この環境では `check-uncommitted-on-session-start.sh` が置き場所 (`.local/` など) を未追跡の変更として報告しうる。以前は `${TMPDIR:-/tmp}` 配下の固定名のディレクトリに置いていたが、`/tmp` を他のユーザーと共有するホストでは、他のユーザーが先に作ったディレクトリでマーカーの配送を止められたり、リンクを辿ってファイルを書き換えられたりしたため移した (#574)
+- **置き場所を使えないとき**: `XDG_STATE_HOME` と `HOME` のどちらも絶対パスでないとき、またはディレクトリを作れないとき (読み取り専用のホームなど) は、マーカーを使わず、スクリプトごとに次のように振る舞う
+  - `auto-mode.md` と part 2/3: 毎回配送する
+  - 暫定ルール: SessionStart でだけ配送する
+  - 未コミット変更の警告: 出さない
+  - SessionStart でのマーカーの削除: しない
 - **compact 直後のギャップ**: `SessionStart(source=compact)` 後、次のユーザプロンプトまでは part 1 要素 (delivery-note + `always-1.md`) のみが再注入され、残りの要素 (part 2/3・part 3/3) は再配送されない (`UserPromptSubmit` はユーザプロンプトでしか発火しないため)。compact 後に agentic loop が自動継続する経路では、この間の推論は part 1 の delivery-note (自己修復指示) と compact summary 内の痕跡に依存する。常時ルール全文を単一要素に連結する構成でも同経路では persisted-output (2KB プレビュー) しか届かないため、分割配送による劣化ではない
-- **exactly-once は保証しない**: hook 出力に配送 ACK が無いため、マーカー書込後に配送が失われた場合の再送はできない (SessionStart での全マーカーリセットが回復手段)。逆に TMPDIR 掃除等でマーカーが消えた場合は再配送される (重複は無害)
+- **exactly-once は保証しない**: hook 出力に配送 ACK が無いため、マーカー書込後に配送が失われた場合の再送はできない (SessionStart での全マーカーリセットが回復手段)。逆に、7 日より古いマーカーの削除などでマーカーが消えた場合は再配送される (重複は無害)
 
 ## 関連情報
 

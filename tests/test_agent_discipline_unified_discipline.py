@@ -39,8 +39,8 @@ agent-discipline はメインセッションのモデルを判定せず、全モ
   README の plugin 一覧 / plugin README の ``## バージョン`` 節が ``PLUGIN_VERSION`` で一致する。
 
 hook を実行するテストは tempfile で作った一時ディレクトリを ``TMPDIR`` / ``HOME`` /
-``XDG_CACHE_HOME`` として env で渡し、親プロセスの env を継承しない。実環境の
-``${TMPDIR:-/tmp}/agent-discipline-state`` には触れない。
+``XDG_CACHE_HOME`` / ``XDG_STATE_HOME`` として env で渡し、親プロセスの env を継承しない。
+実環境の ``${XDG_STATE_HOME:-$HOME/.local/state}/agent-discipline`` には触れない。
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ REPO_README = ROOT / "README.md"
 PLUGIN_README = PLUGIN_DIR / "README.md"
 
 PLUGIN_NAME = "agent-discipline"
-PLUGIN_VERSION = "7.0.0"
+PLUGIN_VERSION = "7.1.0"
 
 INJECT_ALWAYS = "inject-always.sh"
 INJECT_RULES_PART = "inject-rules-part.sh"
@@ -157,7 +157,7 @@ SELF_HEAL = (
 )
 PATH_LINE_PREFIX = "(参照パス) "
 
-STATE_DIR_NAME = "agent-discipline-state"
+STATE_DIR_PARTS = ("agent-discipline", "state")
 SESSION_ID = "unified-discipline-session"
 
 OPUS_MODEL = "claude-opus-5-5"
@@ -297,13 +297,15 @@ def isolated_env(temp: Path, *, locale: str | None = None) -> dict[str, str]:
     home = temp / "home"
     tmpdir = temp / "tmp"
     cache_home = temp / "cache"
-    for directory in (home, tmpdir, cache_home):
+    state_home = temp / "state"
+    for directory in (home, tmpdir, cache_home, state_home):
         directory.mkdir(exist_ok=True)
     env = {
         "PATH": os.environ["PATH"],
         "HOME": str(home),
         "TMPDIR": str(tmpdir),
         "XDG_CACHE_HOME": str(cache_home),
+        "XDG_STATE_HOME": str(state_home),
     }
     if locale is not None:
         env["LC_ALL"] = locale
@@ -323,7 +325,7 @@ def path_without_jq(temp: Path) -> str:
 
 
 def state_dir_of(env: dict[str, str]) -> Path:
-    return Path(env["TMPDIR"]) / STATE_DIR_NAME
+    return Path(env["XDG_STATE_HOME"]).joinpath(*STATE_DIR_PARTS)
 
 
 def prepare_state(

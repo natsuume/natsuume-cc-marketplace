@@ -212,10 +212,10 @@ def run_hook(
     args: list[str] | None = None,
     locale: str | None = UTF8_LOCALE,
 ) -> str:
-    """hook script を隔離 TMPDIR で実行し、additionalContext を返す。
+    """hook script を隔離 TMPDIR / XDG_STATE_HOME で実行し、additionalContext を返す。
 
-    実リポジトリの ``${TMPDIR:-/tmp}/agent-discipline-state`` を汚さないよう、
-    呼び出し側が用意した一時ディレクトリを TMPDIR として渡す。locale が
+    実環境の ``${XDG_STATE_HOME:-$HOME/.local/state}/agent-discipline`` を汚さないよう、
+    呼び出し側が用意した一時ディレクトリを TMPDIR と XDG_STATE_HOME として渡す。locale が
     None の場合は LC_ALL/LANG を設定せず、呼び出し元プロセスの ambient を
     subprocess へ継承させる (locale 未指定 fallback。この経路の実走検証は
     LocaleFallbackDeliveryTests が ambient を制御して行う)。locale が
@@ -230,6 +230,7 @@ def run_hook(
     """
     env = os.environ.copy()
     env["TMPDIR"] = tmp_dir
+    env["XDG_STATE_HOME"] = tmp_dir
     if locale is not None:
         env["LC_ALL"] = locale
         env["LANG"] = locale

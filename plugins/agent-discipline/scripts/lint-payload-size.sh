@@ -88,11 +88,12 @@
 # - 起動時に `mktemp -d` で隔離ディレクトリ LINT_TMPDIR を作り、EXIT の trap で終了時に
 #   `rm -rf` する (INT / TERM / HUP は exit 1 に変換して EXIT の trap を通す)。mktemp -d 自体が
 #   失敗した場合は ERROR (exit 1)。
-# - ケースごとに LINT_TMPDIR/case-<case-id>/ を新規作成し、そのディレクトリを TMPDIR として
-#   env 指定して対象スクリプトを実行する。これにより各スクリプトのマーカー
-#   (`${TMPDIR}/agent-discipline-state/` と `${TMPDIR}/agent-discipline-markers/`) はケースごとに
-#   空の状態から始まり、ケース間でマーカーが漏れず、実システムの
-#   `${TMPDIR:-/tmp}/agent-discipline-state` には読み書きしない。
+# - ケースごとに LINT_TMPDIR/case-<case-id>/ を新規作成し、そのディレクトリを TMPDIR として、
+#   その下の state-home/ を XDG_STATE_HOME として env 指定して対象スクリプトを実行する。これにより
+#   各スクリプトのマーカー (`${XDG_STATE_HOME}/agent-discipline/state/` と
+#   `${XDG_STATE_HOME}/agent-discipline/markers/`) はケースごとに空の状態から始まり、ケース間で
+#   マーカーが漏れず、実システムの `${XDG_STATE_HOME:-$HOME/.local/state}/agent-discipline` には
+#   読み書きしない。
 # - 対象スクリプトの実行時は CLAUDE_PLUGIN_ROOT を空文字列で渡す (対象スクリプトは prompts
 #   ディレクトリをスクリプト位置基準で解決する。呼び出し元の環境に依存させないため)。
 # - 実行時の cwd はリポジトリルートとし、対象スクリプトは絶対パスで起動する (prompts
@@ -172,10 +173,12 @@ EXCLUDED_SCRIPTS=""
 #                  ある JSON 文字列は、実行前に jq で実パスへ置換する:
 #                    @CWD@        → <ケース用 TMPDIR>/repo
 #
-# 前提トークン (<SID> = LINT_SESSION_ID、<STATE> = <ケース用 TMPDIR>/agent-discipline-state):
+# 前提トークン (<SID> = LINT_SESSION_ID、<STATE> = <ケース用 TMPDIR>/state-home/agent-discipline/state):
 #
 #   rules-marker=<n>           <STATE>/delivered-rules-<n>-<SID> を空ファイルで作る (<n> は 2 / 3。
 #                              inject-rules-part.sh <n> の配送済みマーカー)
+#   auto-marker                <STATE>/delivered-auto-<SID> を空ファイルで作る (inject-auto.sh の
+#                              配送済みマーカー)
 #   git-dirty-repo            <ケース用 TMPDIR>/repo に git init した work tree を作り、
 #                              untracked ファイル 1 個 (untracked.txt) を置く
 #
@@ -190,8 +193,8 @@ EXCLUDED_SCRIPTS=""
 #   inject-temporary.sh        SessionStart / UserPromptSubmit (同 session 未配送) で
 #                              temporary/*.md の連結
 #   inject-subagent-rules.sh   SubagentStart。subagent-rules.md (分岐なし)
-#   inject-auto.sh             UserPromptSubmit。permission_mode == auto → auto-mode.md、
-#                              それ以外 → 出力なし
+#   inject-auto.sh             UserPromptSubmit。permission_mode == auto かつ配送済みマーカー
+#                              無し → auto-mode.md、それ以外 → 出力なし
 #   check-uncommitted-on-session-start.sh
 #                              UserPromptSubmit。permission_mode == auto かつ cwd が未コミット
 #                              変更のある git work tree → uncommitted-check.md に cwd と
@@ -207,6 +210,7 @@ temporary.session-start|inject-temporary.sh|-|-|output-if-temporary|{"hook_event
 temporary.first-prompt|inject-temporary.sh|-|-|output-if-temporary|{"hook_event_name":"UserPromptSubmit","session_id":"${LINT_SESSION_ID}"}
 subagent.any|inject-subagent-rules.sh|-|-|output|{"hook_event_name":"SubagentStart","session_id":"${LINT_SESSION_ID}","agent_id":"lint-agent","agent_type":"general-purpose"}
 auto.auto|inject-auto.sh|-|-|output|{"hook_event_name":"UserPromptSubmit","session_id":"${LINT_SESSION_ID}","permission_mode":"auto"}
+auto.delivered|inject-auto.sh|-|auto-marker|none|{"hook_event_name":"UserPromptSubmit","session_id":"${LINT_SESSION_ID}","permission_mode":"auto"}
 auto.default|inject-auto.sh|-|-|none|{"hook_event_name":"UserPromptSubmit","session_id":"${LINT_SESSION_ID}","permission_mode":"default"}
 uncommitted.auto-dirty|check-uncommitted-on-session-start.sh|-|git-dirty-repo|output|{"hook_event_name":"UserPromptSubmit","session_id":"${LINT_SESSION_ID}","permission_mode":"auto","cwd":"@CWD@"}
 uncommitted.default-dirty|check-uncommitted-on-session-start.sh|-|git-dirty-repo|none|{"hook_event_name":"UserPromptSubmit","session_id":"${LINT_SESSION_ID}","permission_mode":"default","cwd":"@CWD@"}
@@ -244,6 +248,15 @@ LINT_TMPDIR=$(mktemp -d 2>/dev/null) || {
   exit 1
 }
 trap 'rm -rf "$LINT_TMPDIR"' EXIT
+# TMPDIR が相対パスだと mktemp も相対パスを返し、ケースごとの XDG_STATE_HOME も相対パスになる。
+# hook は相対パスの XDG_STATE_HOME を無視して実際のホームの置き場所を使うため、絶対パスに直す。
+# CDPATH が設定されていると cd がパスを出力して結果を乱すため、この cd では CDPATH を空にする。
+# 直せなかったときも作ったディレクトリを消せるよう、直せてから LINT_TMPDIR を置き換える。
+LINT_TMPDIR_ABSOLUTE=$(CDPATH='' cd -- "$LINT_TMPDIR" 2>/dev/null && pwd) || {
+  printf 'ERROR: 隔離ディレクトリを絶対パスにできませんでした\n' >&2
+  exit 1
+}
+LINT_TMPDIR=$LINT_TMPDIR_ABSOLUTE
 trap 'exit 1' INT TERM HUP
 
 TABLE_FILE="$LINT_TMPDIR/case-table.txt"
@@ -285,7 +298,7 @@ echo "== check 1: case table format =="
 # $1 = 前提トークン 1 個。既知のトークンなら 0 を返す。
 is_known_precondition() {
   case "$1" in
-    git-dirty-repo | rules-marker=2 | rules-marker=3) return 0 ;;
+    git-dirty-repo | rules-marker=2 | rules-marker=3 | auto-marker) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -468,7 +481,7 @@ echo "(temporary md: ${temporary_count} 件)"
 # $1 = ケース用 TMPDIR、$2 = 前提トークン列 (`-` = なし)。前提をすべて作成できたら 0 を返す。
 setup_preconditions() {
   setup_dir=$1
-  setup_state_dir="$setup_dir/agent-discipline-state"
+  setup_state_dir="$setup_dir/state-home/agent-discipline/state"
   if ! mkdir -p "$setup_state_dir" 2>/dev/null; then
     return 1
   fi
@@ -479,6 +492,9 @@ setup_preconditions() {
     case "$setup_token" in
       rules-marker=*)
         : 2>/dev/null > "$setup_state_dir/delivered-rules-${setup_token#rules-marker=}-$LINT_SESSION_ID" || return 1
+        ;;
+      auto-marker)
+        : 2>/dev/null > "$setup_state_dir/delivered-auto-$LINT_SESSION_ID" || return 1
         ;;
       git-dirty-repo)
         git init -q "$setup_dir/repo" >/dev/null 2>&1 < /dev/null || return 1
@@ -519,11 +535,11 @@ while IFS='|' read -r c_id c_script c_arg c_pre c_expect c_json; do
 
   if [ "$c_arg" = "-" ]; then
     printf '%s' "$case_json" \
-      | env TMPDIR="$case_dir" CLAUDE_PLUGIN_ROOT= bash "$REPO_ROOT/$HOOK_SCRIPTS_DIR/$c_script" \
+      | env TMPDIR="$case_dir" XDG_STATE_HOME="$case_dir/state-home" CLAUDE_PLUGIN_ROOT= bash "$REPO_ROOT/$HOOK_SCRIPTS_DIR/$c_script" \
         > "$case_stdout" 2> "$case_stderr"
   else
     printf '%s' "$case_json" \
-      | env TMPDIR="$case_dir" CLAUDE_PLUGIN_ROOT= bash "$REPO_ROOT/$HOOK_SCRIPTS_DIR/$c_script" "$c_arg" \
+      | env TMPDIR="$case_dir" XDG_STATE_HOME="$case_dir/state-home" CLAUDE_PLUGIN_ROOT= bash "$REPO_ROOT/$HOOK_SCRIPTS_DIR/$c_script" "$c_arg" \
         > "$case_stdout" 2> "$case_stderr"
   fi
   case_rc=$?
