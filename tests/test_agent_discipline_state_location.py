@@ -19,8 +19,10 @@ agent-discipline の hook は、配送済みマーカーをユーザーごとの
 新しく作るディレクトリは実行ユーザーだけが読み書きできる権限にし、``TMPDIR`` 配下にはマーカー
 を置かない。置き場所は再起動で消えないため、inject-always.sh が SessionStart のたびに、
 ``state/`` と ``markers/`` の直下にある自分の名前のファイル (``delivered-*`` と ``*.checked``) の
-うち、更新から 7 日より経ったものを消す。使用中の session のマーカーを消さないよう、
-check-uncommitted-on-session-start.sh はマーカーがあるときに更新時刻を新しくする。書き込めても中に
+うち、更新から 7 日 (10,080 分) より経ったものを消す。使用中の session のマーカーを消さないよう、
+check-uncommitted-on-session-start.sh はマーカーがあるときに、permission_mode に依らず更新時刻を
+新しくする。新しく作るディレクトリは、親ディレクトリの既定の ACL に依らず実行ユーザーだけのものに
+する。書き込めても中に
 入れない (実行権限の無い) ディレクトリは、作れない場合と同じく使わない。lint-payload-size.sh は、
 ``TMPDIR`` が相対パスでも実際のホームのマーカーを読み書きしない。
 """
@@ -178,16 +180,22 @@ class StateLocationTest(unittest.TestCase):
         # XDG_STATE_HOME を通常のファイルにすると、その下にディレクトリを作れない。
         blocked = self.temp / "blocked"
         blocked.write_text("not a directory\n", encoding="utf-8")
-        return {
+        envs = {
             "no-home": self.env(XDG_STATE_HOME=None, HOME=None),
             "empty-home": self.env(XDG_STATE_HOME="", HOME=""),
             "relative-home": self.env(XDG_STATE_HOME=None, HOME="relative-home"),
             "uncreatable": self.env(XDG_STATE_HOME=str(blocked)),
-            "unsearchable": self.env(XDG_STATE_HOME=str(self.unsearchable_state_home())),
         }
+        unsearchable = self.unsearchable_state_home()
+        if unsearchable is not None:
+            envs["unsearchable"] = self.env(XDG_STATE_HOME=str(unsearchable))
+        return envs
 
-    def unsearchable_state_home(self) -> Path:
-        """state/ と markers/ が書込可能だが実行権限の無い (中に入れない) 置き場所を作る。"""
+    def unsearchable_state_home(self) -> Path | None:
+        """state/ と markers/ が書込可能だが実行権限の無い (中に入れない) 置き場所を作る。
+
+        root など権限の確認を素通りする環境では中に入れてしまうため、None を返す。
+        """
         state_home = self.temp / "unsearchable"
         base = state_home / "agent-discipline"
         for name in ("state", "markers"):
@@ -195,6 +203,8 @@ class StateLocationTest(unittest.TestCase):
             directory.mkdir(parents=True, exist_ok=True)
             directory.chmod(0o600)
             self.addCleanup(directory.chmod, 0o700)
+            if os.access(directory, os.X_OK):
+                return None
         return state_home
 
     def test_unusable_location_delivers_every_time(self) -> None:
@@ -263,6 +273,66 @@ class StateLocationTest(unittest.TestCase):
         )
         self.assertTrue(marker.is_file())
 
+    def test_uncommitted_marker_is_refreshed_outside_auto_mode(self) -> None:
+        # auto で作ったチェック済みマーカーは、auto 以外のモードで使っている間も古くならない。
+        env = self.env()
+        self.assertIn("additionalContext", self.uncommitted_check(env))
+        marker = self.state_home / "agent-discipline" / "markers" / f"{SESSION_ID}.checked"
+        old = time.time() - 8 * DAY
+        os.utime(marker, (old, old))
+        self.run_script(
+            "check-uncommitted-on-session-start.sh",
+            {
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": SESSION_ID,
+                "permission_mode": "default",
+                "cwd": str(self.work),
+            },
+            env=env,
+        )
+        self.assertGreater(marker.stat().st_mtime, time.time() - DAY)
+
+    def test_non_auto_prompt_does_not_create_the_markers_dir(self) -> None:
+        # 更新時刻を新しくするのは既存のマーカーだけで、auto 以外では置き場所を作らない。
+        output = self.run_script(
+            "check-uncommitted-on-session-start.sh",
+            {
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": SESSION_ID,
+                "permission_mode": "default",
+                "cwd": str(self.make_dirty_repo()),
+            },
+            env=self.env(),
+        )
+        self.assertEqual("", output)
+        self.assertFalse((self.state_home / "agent-discipline" / "markers").exists())
+
+    @unittest.skipUnless(
+        shutil.which("setfacl") and shutil.which("getfacl"), "setfacl / getfacl が無い"
+    )
+    def test_new_dirs_ignore_an_inherited_default_acl(self) -> None:
+        # 親に他のユーザーへ書込を許す既定の ACL があっても、作ったディレクトリでは効かない。
+        self.state_home.mkdir()
+        acl = subprocess.run(
+            ["setfacl", "-d", "-m", "u:nobody:rwx", str(self.state_home)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if acl.returncode != 0:
+            self.skipTest(f"このファイルシステムでは ACL を設定できない: {acl.stderr}")
+        self.assertIn("additionalContext", self.auto_prompt(self.env()))
+        base = self.state_home / "agent-discipline"
+        for directory in (base, base / "state"):
+            listing = subprocess.run(
+                ["getfacl", "-p", str(directory)],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+            self.assertIn("\nmask::---\n", listing, listing)
+            self.assert_private(directory)
+
     def test_lint_with_relative_tmpdir_does_not_touch_the_real_state(self) -> None:
         # lint は TMPDIR 配下にケースごとの XDG_STATE_HOME を作る。TMPDIR が相対パスでも、
         # 実際のホーム (ここでは隔離した HOME) の置き場所を読み書きしない。
@@ -289,8 +359,8 @@ class StateLocationTest(unittest.TestCase):
         markers = base / "markers"
         state.mkdir(parents=True)
         markers.mkdir()
-        old = time.time() - 8 * DAY
-        recent = time.time() - 6 * DAY
+        old = time.time() - 7.5 * DAY
+        recent = time.time() - 6.5 * DAY
 
         def touch(path: Path, mtime: float) -> Path:
             if not path.exists():
