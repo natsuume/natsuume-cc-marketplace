@@ -15,11 +15,14 @@
 #
 # ## 配送済みマーカーの削除
 #
-# UserPromptSubmit 側の配送済みマーカー (`${TMPDIR:-/tmp}/agent-discipline-state/` 配下の
-# `delivered-rules-2-<session_id>` / `delivered-rules-3-<session_id>` と、inject-auto.sh の
+# UserPromptSubmit 側の配送済みマーカー (`${XDG_STATE_HOME:-$HOME/.local/state}/agent-discipline/state/`
+# 配下の `delivered-rules-2-<session_id>` / `delivered-rules-3-<session_id>` と、inject-auto.sh の
 # `delivered-auto-<session_id>`) を、session_id が非空なら SessionStart のたびに削除する
 # (`startup` 以外に `resume` / `clear` / `compact` でも発火するため、全要素を毎回再配送する)。
-# ディレクトリが実行ユーザーだけのものでないとき (lib/state-dir.sh、#574) は削除しない。
+# 置き場所を決められないとき、またはディレクトリが無いとき (lib/state-dir.sh、#574) は削除しない。
+#
+# 置き場所は再起動で消えないため、SessionStart のたびに、更新から 7 日より経った自分の名前の
+# マーカーも消す (lib/state-dir.sh の agent_discipline_prune_state_markers)。
 #
 # ## 自己修復指示
 #
@@ -112,19 +115,19 @@ fi
 # shellcheck source=plugins/agent-discipline/hooks/scripts/lib/state-dir.sh
 source "$SCRIPT_DIR/lib/state-dir.sh" || exit 0
 
-STATE_DIR="${TMPDIR:-/tmp}/agent-discipline-state"
-
-# SessionStart のたびに、UserPromptSubmit 側の配送済みマーカーを無条件で削除する
+# SessionStart のたびに、UserPromptSubmit 側の配送済みマーカーを削除する
 # (resume / clear / compact のたびに全要素を再配送するため)。
-# state dir が無いとき、または実行ユーザーだけのものでないとき (lib/state-dir.sh、#574) は
-# 何も消さない。後者では配送側もマーカーを使わない。
-if [ -n "$SAFE_SESSION_ID" ] && agent_discipline_state_dir_trusted "$STATE_DIR"; then
+# 置き場所を決められないとき、または state dir が無いときは何も消さない。
+if [ -n "$SAFE_SESSION_ID" ] && STATE_DIR=$(agent_discipline_existing_state_dir state); then
   rm -f \
     "$STATE_DIR/delivered-rules-2-$SAFE_SESSION_ID" \
     "$STATE_DIR/delivered-rules-3-$SAFE_SESSION_ID" \
     "$STATE_DIR/delivered-auto-$SAFE_SESSION_ID" \
     2>/dev/null
 fi
+
+# 更新から 7 日より経った自分の名前のマーカーを消す (置き場所は再起動で消えないため)。
+agent_discipline_prune_state_markers
 
 # shellcheck source=plugins/agent-discipline/hooks/scripts/lib/prompt-body.sh
 source "$SCRIPT_DIR/lib/prompt-body.sh" || exit 0

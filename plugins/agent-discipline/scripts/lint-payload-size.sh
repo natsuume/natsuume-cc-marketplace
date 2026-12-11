@@ -88,11 +88,12 @@
 # - 起動時に `mktemp -d` で隔離ディレクトリ LINT_TMPDIR を作り、EXIT の trap で終了時に
 #   `rm -rf` する (INT / TERM / HUP は exit 1 に変換して EXIT の trap を通す)。mktemp -d 自体が
 #   失敗した場合は ERROR (exit 1)。
-# - ケースごとに LINT_TMPDIR/case-<case-id>/ を新規作成し、そのディレクトリを TMPDIR として
-#   env 指定して対象スクリプトを実行する。これにより各スクリプトのマーカー
-#   (`${TMPDIR}/agent-discipline-state/` と `${TMPDIR}/agent-discipline-markers/`) はケースごとに
-#   空の状態から始まり、ケース間でマーカーが漏れず、実システムの
-#   `${TMPDIR:-/tmp}/agent-discipline-state` には読み書きしない。
+# - ケースごとに LINT_TMPDIR/case-<case-id>/ を新規作成し、そのディレクトリを TMPDIR として、
+#   その下の state-home/ を XDG_STATE_HOME として env 指定して対象スクリプトを実行する。これにより
+#   各スクリプトのマーカー (`${XDG_STATE_HOME}/agent-discipline/state/` と
+#   `${XDG_STATE_HOME}/agent-discipline/markers/`) はケースごとに空の状態から始まり、ケース間で
+#   マーカーが漏れず、実システムの `${XDG_STATE_HOME:-$HOME/.local/state}/agent-discipline` には
+#   読み書きしない。
 # - 対象スクリプトの実行時は CLAUDE_PLUGIN_ROOT を空文字列で渡す (対象スクリプトは prompts
 #   ディレクトリをスクリプト位置基準で解決する。呼び出し元の環境に依存させないため)。
 # - 実行時の cwd はリポジトリルートとし、対象スクリプトは絶対パスで起動する (prompts
@@ -172,7 +173,7 @@ EXCLUDED_SCRIPTS=""
 #                  ある JSON 文字列は、実行前に jq で実パスへ置換する:
 #                    @CWD@        → <ケース用 TMPDIR>/repo
 #
-# 前提トークン (<SID> = LINT_SESSION_ID、<STATE> = <ケース用 TMPDIR>/agent-discipline-state):
+# 前提トークン (<SID> = LINT_SESSION_ID、<STATE> = <ケース用 TMPDIR>/state-home/agent-discipline/state):
 #
 #   rules-marker=<n>           <STATE>/delivered-rules-<n>-<SID> を空ファイルで作る (<n> は 2 / 3。
 #                              inject-rules-part.sh <n> の配送済みマーカー)
@@ -471,10 +472,8 @@ echo "(temporary md: ${temporary_count} 件)"
 # $1 = ケース用 TMPDIR、$2 = 前提トークン列 (`-` = なし)。前提をすべて作成できたら 0 を返す。
 setup_preconditions() {
   setup_dir=$1
-  setup_state_dir="$setup_dir/agent-discipline-state"
-  # hook は実行ユーザーだけが書き込めるディレクトリのマーカーしか使わない (lib/state-dir.sh) ため、
-  # umask に依らず 700 で作る。
-  if ! mkdir -p "$setup_dir" 2>/dev/null || ! mkdir -m 700 "$setup_state_dir" 2>/dev/null; then
+  setup_state_dir="$setup_dir/state-home/agent-discipline/state"
+  if ! mkdir -p "$setup_state_dir" 2>/dev/null; then
     return 1
   fi
   if [ "$2" = "-" ]; then
@@ -527,11 +526,11 @@ while IFS='|' read -r c_id c_script c_arg c_pre c_expect c_json; do
 
   if [ "$c_arg" = "-" ]; then
     printf '%s' "$case_json" \
-      | env TMPDIR="$case_dir" CLAUDE_PLUGIN_ROOT= bash "$REPO_ROOT/$HOOK_SCRIPTS_DIR/$c_script" \
+      | env TMPDIR="$case_dir" XDG_STATE_HOME="$case_dir/state-home" CLAUDE_PLUGIN_ROOT= bash "$REPO_ROOT/$HOOK_SCRIPTS_DIR/$c_script" \
         > "$case_stdout" 2> "$case_stderr"
   else
     printf '%s' "$case_json" \
-      | env TMPDIR="$case_dir" CLAUDE_PLUGIN_ROOT= bash "$REPO_ROOT/$HOOK_SCRIPTS_DIR/$c_script" "$c_arg" \
+      | env TMPDIR="$case_dir" XDG_STATE_HOME="$case_dir/state-home" CLAUDE_PLUGIN_ROOT= bash "$REPO_ROOT/$HOOK_SCRIPTS_DIR/$c_script" "$c_arg" \
         > "$case_stdout" 2> "$case_stderr"
   fi
   case_rc=$?

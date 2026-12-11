@@ -62,11 +62,11 @@ if ! git -C "$CWD" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   exit 0
 fi
 
-# session ごとに 1 回だけ発火させるためのマーカー。マーカーを置くディレクトリを作れないとき、
-# または実行ユーザーだけのものでないとき (lib/state-dir.sh、#574) は警告しない
+# session ごとに 1 回だけ発火させるためのマーカー
+# (`${XDG_STATE_HOME:-$HOME/.local/state}/agent-discipline/markers/<session_id>.checked`)。
+# 置き場所を決められないとき、または作れないとき (lib/state-dir.sh、#574) は警告しない
 # (マーカー無しで警告すると毎プロンプトで再発火するため。下記の touch 失敗時と同じ扱い)。
-MARKER_DIR="${TMPDIR:-/tmp}/agent-discipline-markers"
-agent_discipline_prepare_state_dir "$MARKER_DIR" || exit 0
+MARKER_DIR=$(agent_discipline_prepare_state_dir markers) || exit 0
 MARKER_FILE="$MARKER_DIR/${SESSION_ID}.checked"
 if [ -f "$MARKER_FILE" ]; then
   exit 0

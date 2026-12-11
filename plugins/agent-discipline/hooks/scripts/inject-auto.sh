@@ -9,13 +9,13 @@
 # 除いて配送する (lib/prompt-body.sh)。
 #
 # auto 以外では何もしない。auto では session ごとに 1 回だけ注入し、出力 JSON の生成に
-# 成功した後で配送済みマーカー `${TMPDIR:-/tmp}/agent-discipline-state/delivered-auto-<session_id>`
-# を書く。マーカーは次の 2 つの経路で消え、次の auto のプロンプトで再配送される:
+# 成功した後で配送済みマーカー
+# `${XDG_STATE_HOME:-$HOME/.local/state}/agent-discipline/state/delivered-auto-<session_id>` を書く。マーカーは次の 2 つの経路で消え、次の auto のプロンプトで再配送される:
 #   - auto 以外の permission_mode のプロンプトで本スクリプトが削除する (auto へ戻したとき)
 #   - inject-always.sh が SessionStart (compact / clear / resume を含む) のたびに削除する
 # session_id が無い・sanitize 後に空の入力と、agent_id 付きの入力 (subagent 経路。session_id は
 # 親 session と同じ値になりうる) ではマーカーを読み書き・削除せず、従来どおり毎回注入する。
-# マーカーを置くディレクトリが実行ユーザーだけのものでないとき (lib/state-dir.sh、#574) も、
+# マーカーの置き場所を決められないとき、または作れないとき (lib/state-dir.sh、#574) も、
 # マーカーを使わず毎回注入する。
 #
 # permission_mode に依らない常時適用ルールは、本スクリプトではなく次のスクリプトが
@@ -59,13 +59,12 @@ source "$SCRIPT_DIR/lib/permission-mode.sh" || exit 0
 # shellcheck source=plugins/agent-discipline/hooks/scripts/lib/state-dir.sh
 source "$SCRIPT_DIR/lib/state-dir.sh" || exit 0
 
-# 配送済みマーカー (ヘッダ参照)。session_id が使えない入力、subagent 経路、マーカーを置く
-# ディレクトリが実行ユーザーだけのものでないときは MARKER を空のままにする。
-STATE_DIR="${TMPDIR:-/tmp}/agent-discipline-state"
+# 配送済みマーカー (ヘッダ参照)。session_id が使えない入力、subagent 経路、マーカーの置き場所を
+# 使えないときは MARKER を空のままにする。
 SAFE_SESSION_ID=$(printf '%s' "$SESSION_ID" | tr -cd 'A-Za-z0-9._-')
 MARKER=""
 if [ -n "$SAFE_SESSION_ID" ] && [ -z "$HAS_AGENT_ID" ] \
-  && agent_discipline_prepare_state_dir "$STATE_DIR"; then
+  && STATE_DIR=$(agent_discipline_prepare_state_dir state); then
   MARKER="$STATE_DIR/delivered-auto-$SAFE_SESSION_ID"
 fi
 

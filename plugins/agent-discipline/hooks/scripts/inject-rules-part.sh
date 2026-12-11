@@ -18,9 +18,9 @@
 #
 # ## 配送済みマーカー
 #
-# マーカー `${TMPDIR:-/tmp}/agent-discipline-state/delivered-rules-<n>-<session_id>` が
-# 存在すれば即 exit 0 (毎プロンプトのオーバーヘッドを、ディレクトリの確認 (ls 1 回) と
-# ファイル存在チェックに抑える)。
+# マーカー `${XDG_STATE_HOME:-$HOME/.local/state}/agent-discipline/state/delivered-rules-<n>-<session_id>`
+# が存在すれば即 exit 0 (毎プロンプトのオーバーヘッドを、置き場所の確認とファイル存在チェックに
+# 抑える)。
 # マーカー不在時は always-<n>.md の本文 (先頭の保守者向け HTML コメントと直後の空行を除く。
 # lib/prompt-body.sh) を配送し、マーカーを書く。マーカーは
 # inject-always.sh が SessionStart のたびに削除する。
@@ -29,9 +29,8 @@
 # 本文読取失敗時に当該要素が session 中永久欠落する)。マーカー自体の書込も同一ディレクトリ内
 # temp file → mv の atomic 書込にする。
 #
-# マーカーを置くディレクトリが実行ユーザーだけのものでないとき (lib/state-dir.sh、#574) は、
-# マーカーを読み書きせず毎プロンプト配送する (他のユーザーが置いたマーカーで配送を止められない
-# ようにするため)。
+# マーカーの置き場所を決められないとき、または作れないとき (lib/state-dir.sh、#574) は、
+# マーカーを読み書きせず毎プロンプト配送する (配送が止まらないようにするため)。
 #
 # ## part 3 のプレースホルダ
 #
@@ -104,9 +103,8 @@ source "$SCRIPT_DIR/lib/prompt-body.sh" || exit 0
 # shellcheck source=plugins/agent-discipline/hooks/scripts/lib/state-dir.sh
 source "$SCRIPT_DIR/lib/state-dir.sh" || exit 0
 
-STATE_DIR="${TMPDIR:-/tmp}/agent-discipline-state"
 MARKER=""
-if agent_discipline_prepare_state_dir "$STATE_DIR"; then
+if STATE_DIR=$(agent_discipline_prepare_state_dir state); then
   MARKER="$STATE_DIR/delivered-rules-$PART-$SAFE_SESSION_ID"
 fi
 

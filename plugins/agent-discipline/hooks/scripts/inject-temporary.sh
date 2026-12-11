@@ -40,14 +40,13 @@
 # - jq 不在
 # - stdin が不正 JSON / hook_event_name が空 / 未対応 event
 # - UserPromptSubmit で session_id が空、または sanitize 後に空
-# - UserPromptSubmit で、state directory を作れない、実行ユーザーだけのものでない
+# - UserPromptSubmit で、state directory の置き場所を決められない、作れない
 #   (lib/state-dir.sh、#574)、または配送済み集合の atomic 書込に失敗
 # - hooks/prompts/temporary/ ディレクトリ不在
 # - temporary/*.md が 0 件、連結結果が空、または全件配送済み
 #
-# SessionStart で session_id が空 (または sanitize 後に空) の場合と、state directory を
-# 作れないか実行ユーザーだけのものでない場合は、配送済み集合を記録せず (marker 無しで)
-# 全件を注入する。
+# SessionStart で session_id が空 (または sanitize 後に空) の場合と、state directory の
+# 置き場所を決められないか作れない場合は、配送済み集合を記録せず (marker 無しで) 全件を注入する。
 # UserPromptSubmit は marker が無いと再送を防げないため、同じ条件では配送しない。正常な
 # hook input では session_id があり、配送済み集合の atomic 書込に成功した後にのみ出力する。
 
@@ -118,11 +117,11 @@ if [ -n "$SESSION_ID" ]; then
 fi
 
 if [ "$MARKER_ENABLED" -eq 1 ]; then
-  STATE_DIR="${TMPDIR:-/tmp}/agent-discipline-state"
-  # マーカーを置くディレクトリを作れないとき、または実行ユーザーだけのものでないとき
-  # (lib/state-dir.sh、#574) は、session_id が使えない入力と同じ扱いにする。
-  # UserPromptSubmit は無音終了し、SessionStart はマーカーを使わず全件配送する。
-  if ! agent_discipline_prepare_state_dir "$STATE_DIR"; then
+  # 配送済み集合は `${XDG_STATE_HOME:-$HOME/.local/state}/agent-discipline/state/` に置く。
+  # 置き場所を決められないとき、または作れないとき (lib/state-dir.sh、#574) は、session_id が
+  # 使えない入力と同じ扱いにする。UserPromptSubmit は無音終了し、SessionStart はマーカーを
+  # 使わず全件配送する。
+  if ! STATE_DIR=$(agent_discipline_prepare_state_dir state); then
     if [ "$HOOK_EVENT" = "UserPromptSubmit" ]; then
       exit 0
     fi
