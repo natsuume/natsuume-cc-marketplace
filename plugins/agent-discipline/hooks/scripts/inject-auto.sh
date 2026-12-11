@@ -59,6 +59,13 @@ source "$SCRIPT_DIR/lib/permission-mode.sh" || exit 0
 # shellcheck source=plugins/agent-discipline/hooks/scripts/lib/state-dir.sh
 source "$SCRIPT_DIR/lib/state-dir.sh" || exit 0
 
+# hook_event_name が取れなければイベント名を正しくエコーできないので無音終了する。
+# 誤った既定値で hookSpecificOutput.hookEventName を返すと別 event の文脈に誘導する恐れがある。
+# 配送済みマーカーの作成・削除より前に確かめ、この入力ではマーカーを変えない。
+if [ -z "$HOOK_EVENT" ]; then
+  exit 0
+fi
+
 # 配送済みマーカー (ヘッダ参照)。session_id が使えない入力、subagent 経路、マーカーの置き場所を
 # 使えないときは MARKER を空のままにする。
 SAFE_SESSION_ID=$(printf '%s' "$SESSION_ID" | tr -cd 'A-Za-z0-9._-')
@@ -79,12 +86,6 @@ fi
 
 # この session で配送済みなら何もしない。
 if [ -n "$MARKER" ] && [ -f "$MARKER" ]; then
-  exit 0
-fi
-
-# hook_event_name が取れなければイベント名を正しくエコーできないので無音終了する。
-# 誤った既定値で hookSpecificOutput.hookEventName を返すと別 event の文脈に誘導する恐れがある。
-if [ -z "$HOOK_EVENT" ]; then
   exit 0
 fi
 

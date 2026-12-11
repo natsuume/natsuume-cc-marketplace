@@ -62,14 +62,16 @@ agent_discipline_existing_state_dir() {
 #   `<base>/state/` と `<base>/markers/` の直下にある自分の名前のファイル (`delivered-*` と
 #   `*.checked`) のうち、更新から 7 日 (10,080 分) より経ったものを消す。日単位の -mtime は GNU が
 #   経過日数を切り捨てるため、分単位の -mmin で判断する。それ以外の
-#   ファイルとディレクトリには触れない。削除の失敗は無視する。check-uncommitted-on-session-start.sh
+#   ファイルとディレクトリには触れない。`state/` と `markers/` がディレクトリへのシンボリック
+#   リンクなら、マーカーの書込と同じくリンク先の直下を対象にする (-H は起点のリンクだけを辿り、
+#   中のリンクは辿らない)。削除の失敗は無視する。check-uncommitted-on-session-start.sh
 #   のチェック済みマーカーは、使用中の session ではプロンプトのたびに更新時刻が新しくなるため消えない。配送済み
 #   マーカーは消えても、もう一度配送されるだけで済む。
 agent_discipline_prune_state_markers() {
   local name dir
   for name in state markers; do
     dir=$(agent_discipline_existing_state_dir "$name") || continue
-    find "$dir" -mindepth 1 -maxdepth 1 -type f \
+    find -H "$dir" -mindepth 1 -maxdepth 1 -type f \
       \( -name 'delivered-*' -o -name '*.checked' \) -mmin +10080 \
       -exec rm -f {} + 2>/dev/null
   done
