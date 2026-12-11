@@ -19,7 +19,10 @@ agent-discipline の hook は、配送済みマーカーをユーザーごとの
 新しく作るディレクトリは実行ユーザーだけが読み書きできる権限にし、``TMPDIR`` 配下にはマーカー
 を置かない。置き場所は再起動で消えないため、inject-always.sh が SessionStart のたびに、
 ``state/`` と ``markers/`` の直下にある自分の名前のファイル (``delivered-*`` と ``*.checked``) の
-うち、更新から 7 日より経ったものを消す。
+うち、更新から 7 日より経ったものを消す。使用中の session のマーカーを消さないよう、
+check-uncommitted-on-session-start.sh はマーカーがあるときに更新時刻を新しくする。書き込めても中に
+入れない (実行権限の無い) ディレクトリは、作れない場合と同じく使わない。lint-payload-size.sh は、
+``TMPDIR`` が相対パスでも実際のホームのマーカーを読み書きしない。
 """
 
 from __future__ import annotations
@@ -180,7 +183,19 @@ class StateLocationTest(unittest.TestCase):
             "empty-home": self.env(XDG_STATE_HOME="", HOME=""),
             "relative-home": self.env(XDG_STATE_HOME=None, HOME="relative-home"),
             "uncreatable": self.env(XDG_STATE_HOME=str(blocked)),
+            "unsearchable": self.env(XDG_STATE_HOME=str(self.unsearchable_state_home())),
         }
+
+    def unsearchable_state_home(self) -> Path:
+        """state/ と markers/ が書込可能だが実行権限の無い (中に入れない) 置き場所を作る。"""
+        state_home = self.temp / "unsearchable"
+        base = state_home / "agent-discipline"
+        for name in ("state", "markers"):
+            directory = base / name
+            directory.mkdir(parents=True, exist_ok=True)
+            directory.chmod(0o600)
+            self.addCleanup(directory.chmod, 0o700)
+        return state_home
 
     def test_unusable_location_delivers_every_time(self) -> None:
         payload = {"hook_event_name": "UserPromptSubmit", "session_id": SESSION_ID}
@@ -229,6 +244,41 @@ class StateLocationTest(unittest.TestCase):
     # ------------------------------------------------------------------
     # 古いマーカーの削除
     # ------------------------------------------------------------------
+
+    def test_uncommitted_check_keeps_the_marker_of_a_session_in_use_fresh(self) -> None:
+        # 使用中の session のチェック済みマーカーを古いマーカーとして消さないため、
+        # マーカーがあるとき (2 回目以降のプロンプト) に更新時刻を新しくする。
+        env = self.env()
+        self.assertIn("additionalContext", self.uncommitted_check(env))
+        marker = self.state_home / "agent-discipline" / "markers" / f"{SESSION_ID}.checked"
+        old = time.time() - 8 * DAY
+        os.utime(marker, (old, old))
+        shutil.rmtree(self.temp / "repo")
+        self.assertEqual("", self.uncommitted_check(env))
+        self.assertGreater(marker.stat().st_mtime, time.time() - DAY)
+        self.run_script(
+            "inject-always.sh",
+            {"hook_event_name": "SessionStart", "session_id": "other-session"},
+            env=env,
+        )
+        self.assertTrue(marker.is_file())
+
+    def test_lint_with_relative_tmpdir_does_not_touch_the_real_state(self) -> None:
+        # lint は TMPDIR 配下にケースごとの XDG_STATE_HOME を作る。TMPDIR が相対パスでも、
+        # 実際のホーム (ここでは隔離した HOME) の置き場所を読み書きしない。
+        (self.work / "relative-tmp").mkdir()
+        env = self.env(TMPDIR="relative-tmp", XDG_STATE_HOME=None)
+        result = subprocess.run(
+            ["bash", str(PLUGIN_DIR / "scripts" / "lint-payload-size.sh")],
+            cwd=self.work,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertFalse((self.home / ".local" / "state" / "agent-discipline").exists())
 
     def test_session_start_prunes_only_old_own_markers(self) -> None:
         base = self.state_home / "agent-discipline"
