@@ -24,7 +24,7 @@ check-uncommitted-on-session-start.sh はマーカーがあるときに、permis
 新しくする。新しく作るディレクトリは、親ディレクトリの既定の ACL に依らず実行ユーザーだけのものに
 する。書き込めても中に
 入れない (実行権限の無い) ディレクトリは、作れない場合と同じく使わない。lint-payload-size.sh は、
-``TMPDIR`` が相対パスでも実際のホームのマーカーを読み書きしない。
+``TMPDIR`` が相対パスでも (``CDPATH`` が設定されていても) 実際のホームのマーカーを読み書きしない。
 """
 
 from __future__ import annotations
@@ -335,15 +335,16 @@ class StateLocationTest(unittest.TestCase):
 
     def test_lint_with_relative_tmpdir_does_not_touch_the_real_state(self) -> None:
         # lint は TMPDIR 配下にケースごとの XDG_STATE_HOME を作る。TMPDIR が相対パスでも、
-        # 実際のホーム (ここでは隔離した HOME) の置き場所を読み書きしない。
-        # lint はリポジトリのルートから実行する。TMPDIR には、リポジトリの外の一時ディレクトリを
-        # 指す相対パスを渡す。
-        relative_tmp = self.work / "relative-tmp"
-        relative_tmp.mkdir()
-        env = self.env(TMPDIR=os.path.relpath(relative_tmp, ROOT), XDG_STATE_HOME=None)
+        # CDPATH が設定されていても、実際のホーム (ここでは隔離した HOME) の置き場所を
+        # 読み書きしない。lint はリポジトリのルートから実行する前提なので、plugin を複製した
+        # 仮のルートから実行し、相対パスの TMPDIR をリポジトリの外に置く。
+        fake_root = self.temp / "fake-root"
+        shutil.copytree(PLUGIN_DIR, fake_root / "plugins" / "agent-discipline")
+        (fake_root / "relative-tmp").mkdir()
+        env = self.env(TMPDIR="relative-tmp", XDG_STATE_HOME=None, CDPATH=".")
         result = subprocess.run(
-            ["bash", str(PLUGIN_DIR / "scripts" / "lint-payload-size.sh")],
-            cwd=ROOT,
+            ["bash", "plugins/agent-discipline/scripts/lint-payload-size.sh"],
+            cwd=fake_root,
             env=env,
             text=True,
             capture_output=True,
