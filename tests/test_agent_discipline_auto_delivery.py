@@ -1,7 +1,7 @@
 """inject-auto.sh の配送頻度の契約テスト。
 
 - permission_mode が auto のプロンプトでは session ごとに 1 回だけ auto-mode.md を配送し、
-  配送済みマーカー ``agent-discipline-state/delivered-auto-<session_id>`` を書く
+  配送済みマーカー ``$XDG_STATE_HOME/agent-discipline/state/delivered-auto-<session_id>`` を書く
 - マーカーがある間は何も出力しない
 - auto 以外のプロンプトでマーカーを消し、次の auto のプロンプトで再配送する
 - inject-always.sh が SessionStart でマーカーを消し、次の auto のプロンプトで再配送する
@@ -29,7 +29,10 @@ class InjectAutoDeliveryTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tempdir = tempfile.TemporaryDirectory()
         self.tmpdir = Path(self._tempdir.name)
-        self.marker = self.tmpdir / "agent-discipline-state" / f"delivered-auto-{SESSION_ID}"
+        self.state_home = self.tmpdir / "state-home"
+        self.marker = (
+            self.state_home / "agent-discipline" / "state" / f"delivered-auto-{SESSION_ID}"
+        )
 
     def tearDown(self) -> None:
         self._tempdir.cleanup()
@@ -38,7 +41,11 @@ class InjectAutoDeliveryTest(unittest.TestCase):
         result = subprocess.run(
             ["/bin/bash", str(script)],
             cwd=ROOT,
-            env={**os.environ, "TMPDIR": str(self.tmpdir)},
+            env={
+                **os.environ,
+                "TMPDIR": str(self.tmpdir),
+                "XDG_STATE_HOME": str(self.state_home),
+            },
             input=json.dumps(payload),
             text=True,
             capture_output=True,
