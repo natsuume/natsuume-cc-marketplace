@@ -94,7 +94,7 @@
       "name": "cross-model-advisor",
       "source": "./plugins/cross-model-advisor",
       "description": "Codex へ相談し runner を管理する",
-      "version": "6.0.1",
+      "version": "6.0.2",
       "keywords": ["codex", "advisor", "second-opinion", "system-prompt", "hook", "skill", "openai"]
     },
     {

@@ -282,14 +282,21 @@ class HookHarness(unittest.TestCase):
             }
         )
 
-    def main_stop(self, session_id: str = "session-a") -> dict[str, object] | None:
-        return self.hook_response(
-            {
-                "hook_event_name": "Stop",
-                "session_id": session_id,
-                "stop_hook_active": False,
-            }
-        )
+    def main_stop(
+        self,
+        session_id: str = "session-a",
+        *,
+        background_tasks: list[dict[str, object]] | None = None,
+    ) -> dict[str, object] | None:
+        """main session の Stop。background_tasks を渡すと稼働中 task の一覧を付ける。"""
+        payload: dict[str, object] = {
+            "hook_event_name": "Stop",
+            "session_id": session_id,
+            "stop_hook_active": False,
+        }
+        if background_tasks is not None:
+            payload["background_tasks"] = background_tasks
+        return self.hook_response(payload)
 
 
 class CodexRunnerDirectExecutionGateTest(HookHarness):
@@ -860,6 +867,36 @@ class CodexRunnerLifecycleTest(HookHarness):
         self.assertEqual(1, len(records))
         self.assertIsNone(records[0]["handback"])
 
+    def test_handback_after_gate_deny_is_recorded_for_the_owning_runner(
+        self,
+    ) -> None:
+        # runner の稼働中に PreToolUse gate の deny が record を reroute-required に
+        # 変えても (agent_id は残る)、その runner の hand-back は記録され、SubagentStop が
+        # 採用する。
+        self.subagent_start("review", agent_id="agent-a")
+        self.assert_denied(
+            self.hook_response(
+                self.bash_payload(
+                    COMMANDS["review"],
+                    agent_type=RUNNERS["review"],
+                    run_in_background=True,
+                )
+            ),
+            RUNNERS["review"],
+        )
+        records = self.state_records()
+        self.assertEqual("reroute-required", records[0]["phase"])
+        self.assertEqual("agent-a", records[0]["agentId"])
+
+        self.handback("review", "success", agent_id="agent-a")
+        records = self.state_records()
+        self.assertEqual("reroute-required", records[0]["phase"])
+        self.assertEqual(
+            "success", records[0]["handback"]["footer"]["status"]
+        )
+        self.closing_stop("review", agent_id="agent-a")
+        self.assertEqual([], self.state_records())
+
     def test_malformed_runner_report_is_retryable_but_bounded(self) -> None:
         self.subagent_start("rescue")
         payload = {
@@ -1197,6 +1234,97 @@ class CodexRunnerFooterRobustnessTest(HookHarness):
         records = self.records_for("session-a", "rescue")
         self.assertEqual(1, len(records))
         self.assertEqual("retry-required", records[0]["phase"])
+
+
+class CodexRunnerStopBeforeHandbackTest(HookHarness):
+    """SubagentStop が PostToolUse (SubagentHandback) より先に発火する順序の契約。
+
+    Claude Code v2.1.353 以降、SubagentStop の last_assistant_message に hand-back する
+    report が入る (changelog に記載)。v2.1.353 で観測した限り、SubagentStop は
+    SubagentHandback の PreToolUse と PostToolUse の間に発火する。後から発火する
+    PostToolUse (SubagentHandback) は、SubagentStop が結論を出した runner の record を
+    作り直したり書き換えたりしてはならない。
+    """
+
+    def session_records(self, session_id: str) -> list[dict[str, object]]:
+        return [
+            record
+            for record in self.state_records()
+            if record["sessionId"] == session_id
+        ]
+
+    def test_success_report_leaves_no_record_after_late_handback(self) -> None:
+        for operation in ("rescue", "review", "advisor"):
+            session_id = f"stop-first-{operation}"
+            with self.subTest(operation=operation):
+                self.subagent_start(operation, session_id=session_id)
+                self.subagent_stop(operation, "success", session_id=session_id)
+                self.handback(operation, "success", session_id=session_id)
+                self.assertEqual([], self.session_records(session_id))
+                self.assertIsNone(
+                    self.main_stop(session_id, background_tasks=[])
+                )
+
+    def test_terminal_failure_and_cancel_leave_no_record_after_late_handback(
+        self,
+    ) -> None:
+        for status in ("terminal-failure", "cancelled"):
+            session_id = f"stop-first-{status}"
+            with self.subTest(status=status):
+                self.subagent_start("rescue", session_id=session_id)
+                self.subagent_stop("rescue", status, session_id=session_id)
+                self.handback("rescue", status, session_id=session_id)
+                self.assertEqual([], self.session_records(session_id))
+                self.assertIsNone(
+                    self.main_stop(session_id, background_tasks=[])
+                )
+
+    def test_late_handback_does_not_change_retry_required_record(self) -> None:
+        self.subagent_start("review", agent_id="agent-first")
+        self.subagent_stop(
+            "review", "retryable-failure", agent_id="agent-first"
+        )
+        before = self.state_records()
+        self.handback("review", "retryable-failure", agent_id="agent-first")
+        after = self.state_records()
+        self.assertEqual(1, len(after))
+        self.assertEqual("retry-required", after[0]["phase"])
+        self.assertEqual(1, after[0]["retryCount"])
+        self.assertIsNone(after[0]["handback"])
+        # updatedAt を含めて書き換えられていない (late hand-back は record に触れない)。
+        self.assertEqual(before, after)
+        self.assert_stop_blocked(
+            self.main_stop(background_tasks=[]), RUNNERS["review"]
+        )
+
+        # retry の runner も同じ順序で成功すれば record は残らない。
+        self.subagent_start("review", agent_id="agent-second")
+        self.subagent_stop("review", "success", agent_id="agent-second")
+        self.handback("review", "success", agent_id="agent-second")
+        self.assertEqual([], self.state_records())
+        self.assertIsNone(self.main_stop(background_tasks=[]))
+
+    def test_handback_without_active_record_creates_no_record(self) -> None:
+        self.handback("rescue", "success")
+        self.assertEqual([], self.state_records())
+        self.assertIsNone(self.main_stop(background_tasks=[]))
+
+    def test_success_after_gate_deny_leaves_no_record_after_late_handback(
+        self,
+    ) -> None:
+        self.subagent_start("review", agent_id="agent-a")
+        self.hook_response(
+            self.bash_payload(
+                COMMANDS["review"],
+                agent_type=RUNNERS["review"],
+                run_in_background=True,
+            )
+        )
+        self.assertEqual("reroute-required", self.state_records()[0]["phase"])
+        self.subagent_stop("review", "success", agent_id="agent-a")
+        self.handback("review", "success", agent_id="agent-a")
+        self.assertEqual([], self.state_records())
+        self.assertIsNone(self.main_stop(background_tasks=[]))
 
 
 class CodexRunnerArtifactContractTest(unittest.TestCase):

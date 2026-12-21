@@ -198,8 +198,8 @@ EXPECTED_DESCRIPTION_DIGESTS: dict[str, tuple[int, str] | None] = {
         "d5f67fa6168994de85a34b28699d61a42a03c318c77668f839c9ac58d2fd37cb",
     ),
     "cross-model-advisor": (
-        720,
-        "9cdf1a8278188e276e4475ce7b5fd6b99a31bd0174279ebcc533da9b15051eae",
+        788,
+        "ee944b3252b20e8c79684d4ae1045f73c4347ce0be28638fdf9b31f8a66a9714",
     ),
     "git-guardrails": (
         114,
@@ -263,7 +263,7 @@ EXPECTED_PLUGIN_VERSIONS: dict[str, str] = {
     "agent-discipline": "7.1.0",
     "ui-discipline": "0.7.0",
     "natsuume-writing": "0.14.0",
-    "cross-model-advisor": "6.0.1",
+    "cross-model-advisor": "6.0.2",
     "antigravity-advisor": "0.2.0",
     "pre-merge-antigravity-review": "0.1.0",
     "rate-limit": "0.5.5",
