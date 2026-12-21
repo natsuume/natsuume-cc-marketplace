@@ -10,19 +10,35 @@
  * - PermissionDenied: classifier が拒否した runner 起動を record に反映する (起動を要求して
  *   いる phase は `denied` へ、`active` は `launchDenied` の印だけを付けて Stop に委ねる)
  * - SubagentStart / SubagentStop: runner の active / retry / terminal 遷移を記録する
- * - PostToolUse (SubagentHandback): hand-back された report の footer / attestation
- *   解析値を runner state に記録する (SubagentStop が one-shot で消費する)
+ * - PostToolUse (SubagentHandback): SubagentStop より先に hand-back された report の
+ *   footer / attestation 解析値を active な runner state に記録する (SubagentStop が
+ *   one-shot で消費する)
  * - SubagentStop: codex-advisor-runner の report が review cadence attestation footer 行
  *   (`Codex-Advisor-Review-Cadence`) を欠く場合、report 契約違反として retry させる
  *
  * report の所在: Claude Code v2.1.271 以降の auto mode では、runner の最終 report は
- * `SubagentHandback` tool の `message` 引数として親へ届き、SubagentStop の
- * `last_assistant_message` には hand-back 後の締めの文しか入らない。そのため PostToolUse
- * (`tool_name` が `SubagentHandback`) で `tool_input.message` の footer / attestation を
- * 解析して state の `handback` に記録し、SubagentStop は記録があればそれを採用する
- * (`last_assistant_message` は見ない)。記録が無い場合 (SubagentHandback が提供されない
- * 非 auto mode 等) に限り `last_assistant_message` を report として解析する。同一 runner
- * の 2 回目以降の hand-back は重複 report として解析値を null にする (fail-closed)。
+ * `SubagentHandback` tool の `message` 引数として親へ届く。SubagentStop と PostToolUse
+ * (`tool_name` が `SubagentHandback`) の発火順は Claude Code の version で異なる。
+ *
+ * - v2.1.352 まで: SubagentStop の `last_assistant_message` に hand-back した report は
+ *   入らない (締めの文があればその文が入る)。PostToolUse で `tool_input.message` の
+ *   footer / attestation を解析して state の `handback` に記録し、SubagentStop は記録が
+ *   あればそれを採用する (`last_assistant_message` は見ない)。この経路は PostToolUse が
+ *   SubagentStop より先に発火することを前提にする
+ * - v2.1.353 以降: SubagentStop の `last_assistant_message` に hand-back する report が
+ *   入る (changelog に記載)。v2.1.353 で観測した限り、SubagentStop は SubagentHandback の
+ *   PreToolUse と PostToolUse の間に発火する。SubagentStop がこの report を解析して
+ *   record を消すか retry を要求し、その後に発火する PostToolUse は record に触れない
+ *
+ * PostToolUse が `handback` を記録するのは、SubagentStart が作った `active` の record
+ * (同じ agent_id) がある場合だけである。record が無い、または `retry-required` 等の
+ * 場合は SubagentStop が既にその runner の結論を出しているため何も書かない。ここで
+ * record を作り直すと、消費する event が後に無い `active` の record が残り、Stop が
+ * 追跡を失った runner として block し続ける。
+ *
+ * `handback` の記録が無い場合 (SubagentHandback が提供されない非 auto mode、または
+ * v2.1.353 以降) は `last_assistant_message` を report として解析する。同一 runner の
+ * 2 回目以降の hand-back は重複 report として解析値を null にする (fail-closed)。
  * `tool_response.success` が false の hand-back (未配信: tool が active でない / 配信済み /
  * 親が受理しない等) は report ではないため記録しない (harness は未配信時に plain text での
  * 報告へ切り替えるため、`last_assistant_message` 経路で解析できる)。
@@ -818,10 +834,7 @@ function parseReviewCadenceAttestation(message) {
 }
 
 /**
- * PostToolUse (SubagentHandback): hand-back された report の footer / attestation 解析値を
- * runner state に記録する。record が無い (SubagentStart を経ていない) 場合も、hand-back は
- * runner が動作中である事実なので active record として作る (直後の SubagentStop が
- * 消費する)。
+ * SubagentHandback の tool_response が「配信されなかった」(success === false) ことを示すか。
  */
 function handbackUndelivered(toolResponse) {
   let response = toolResponse;
@@ -835,6 +848,15 @@ function handbackUndelivered(toolResponse) {
   return Boolean(response) && typeof response === "object" && response.success === false;
 }
 
+/**
+ * PostToolUse (SubagentHandback): hand-back された report の footer / attestation 解析値を、
+ * SubagentStart が作った active な record に記録する (後から発火する SubagentStop が
+ * 消費する)。
+ *
+ * active な record が無い場合は何も書かない。Claude Code v2.1.353 以降は SubagentStop が
+ * 先に発火して record を消すか retry-required にしているため、ここで record を作ったり
+ * 書き換えたりすると、結論の出た runner の record が `active` のまま残る。
+ */
 function handlePostToolUse(input) {
   if (input.tool_name !== "SubagentHandback") return null;
   // 未配信 (success === false) の hand-back は report ではないため記録しない。success が
@@ -843,8 +865,11 @@ function handlePostToolUse(input) {
   const operation = operationForAgentType(input.agent_type);
   if (!operation || typeof input.session_id !== "string") return null;
   const current = readRecord(input.session_id, operation);
+  // SubagentStop がこの runner の結論を出した後 (record 無し / retry-required 等) の
+  // hand-back は、record を作り直さず書き換えもしない。
+  if (current?.phase !== "active") return null;
   if (
-    current?.agentId &&
+    current.agentId &&
     typeof input.agent_id === "string" &&
     current.agentId !== input.agent_id
   ) {
@@ -852,7 +877,7 @@ function handlePostToolUse(input) {
   }
   const message = input.tool_input?.message;
   // 同一 runner の 2 回目以降の hand-back は重複 report として無効化する。
-  const handback = current?.handback
+  const handback = current.handback
     ? INVALID_HANDBACK
     : {
         footer: parseRunnerFooter(message),
@@ -862,11 +887,11 @@ function handlePostToolUse(input) {
     sessionId: input.session_id,
     operation,
     agentId:
-      current?.agentId ??
+      current.agentId ??
       (typeof input.agent_id === "string" ? input.agent_id : null),
-    phase: current?.phase ?? "active",
-    retryCount: current?.retryCount ?? 0,
-    jobId: current?.jobId ?? null,
+    phase: "active",
+    retryCount: current.retryCount ?? 0,
+    jobId: current.jobId ?? null,
     handback,
   });
   return null;
