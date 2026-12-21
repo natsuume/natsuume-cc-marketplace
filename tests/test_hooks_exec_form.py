@@ -198,8 +198,8 @@ EXPECTED_DESCRIPTION_DIGESTS: dict[str, tuple[int, str] | None] = {
         "d5f67fa6168994de85a34b28699d61a42a03c318c77668f839c9ac58d2fd37cb",
     ),
     "cross-model-advisor": (
-        792,
-        "7b2ee5e145acda21c469a66274318a9f955e4b825b001da94c7fb84efde6d6f5",
+        788,
+        "ee944b3252b20e8c79684d4ae1045f73c4347ce0be28638fdf9b31f8a66a9714",
     ),
     "git-guardrails": (
         114,

@@ -30,11 +30,11 @@
  *   PreToolUse と PostToolUse の間に発火する。SubagentStop がこの report を解析して
  *   record を消すか retry を要求し、その後に発火する PostToolUse は record に触れない
  *
- * PostToolUse が `handback` を記録するのは、SubagentStart が作った `active` の record
- * (同じ agent_id) がある場合だけである。record が無い、または `retry-required` 等の
- * 場合は SubagentStop が既にその runner の結論を出しているため何も書かない。ここで
- * record を作り直すと、消費する event が後に無い `active` の record が残り、Stop が
- * 追跡を失った runner として block し続ける。
+ * PostToolUse が `handback` を記録するのは、record の agent_id が hand-back した runner と
+ * 一致する場合だけである (phase は変更しない)。SubagentStop がその runner の結論を出した
+ * 後は、record が無いか agent_id を持たない `retry-required` の record になっているため
+ * 何も書かない。ここで record を作り直すと、消費する event が後に無い `active` の record が
+ * 残り、Stop が追跡を失った runner として block し続ける。
  *
  * `handback` の記録が無い場合 (SubagentHandback が提供されない非 auto mode、または
  * v2.1.353 以降) は `last_assistant_message` を report として解析する。同一 runner の
@@ -849,13 +849,29 @@ function handbackUndelivered(toolResponse) {
 }
 
 /**
- * PostToolUse (SubagentHandback): hand-back された report の footer / attestation 解析値を、
- * SubagentStart が作った active な record に記録する (後から発火する SubagentStop が
- * 消費する)。
+ * hand-back した runner (agent_id) が、SubagentStop にまだ処理されていない record の
+ * 持ち主かどうか。
  *
- * active な record が無い場合は何も書かない。Claude Code v2.1.353 以降は SubagentStop が
+ * SubagentStart は record に runner の agent_id を書き、PreToolUse / PermissionDenied の
+ * deny は phase を変えても agent_id を残す。SubagentStop がその runner の結論を出した後は、
+ * record が無いか、agent_id を持たない retry-required の record になる。そのため phase では
+ * なく agent_id の一致で判定する。agent_id を持たない record は、SubagentStart の入力に
+ * agent_id が無かった場合の active な record に限って受け付ける。
+ */
+function handbackOwnsRecord(record, agentId) {
+  if (!record) return false;
+  if (record.agentId) return record.agentId === agentId;
+  return record.phase === "active";
+}
+
+/**
+ * PostToolUse (SubagentHandback): hand-back された report の footer / attestation 解析値を、
+ * その runner の record に記録する (後から発火する SubagentStop が消費する)。phase は
+ * 変更しない。
+ *
+ * record の持ち主でない hand-back は何も書かない。Claude Code v2.1.353 以降は SubagentStop が
  * 先に発火して record を消すか retry-required にしているため、ここで record を作ったり
- * 書き換えたりすると、結論の出た runner の record が `active` のまま残る。
+ * 書き換えたりすると、結論の出た runner の record が残り続ける。
  */
 function handlePostToolUse(input) {
   if (input.tool_name !== "SubagentHandback") return null;
@@ -864,17 +880,9 @@ function handlePostToolUse(input) {
   if (handbackUndelivered(input.tool_response)) return null;
   const operation = operationForAgentType(input.agent_type);
   if (!operation || typeof input.session_id !== "string") return null;
+  const agentId = typeof input.agent_id === "string" ? input.agent_id : null;
   const current = readRecord(input.session_id, operation);
-  // SubagentStop がこの runner の結論を出した後 (record 無し / retry-required 等) の
-  // hand-back は、record を作り直さず書き換えもしない。
-  if (current?.phase !== "active") return null;
-  if (
-    current.agentId &&
-    typeof input.agent_id === "string" &&
-    current.agentId !== input.agent_id
-  ) {
-    return null;
-  }
+  if (!handbackOwnsRecord(current, agentId)) return null;
   const message = input.tool_input?.message;
   // 同一 runner の 2 回目以降の hand-back は重複 report として無効化する。
   const handback = current.handback
@@ -886,10 +894,8 @@ function handlePostToolUse(input) {
   writeRecord({
     sessionId: input.session_id,
     operation,
-    agentId:
-      current.agentId ??
-      (typeof input.agent_id === "string" ? input.agent_id : null),
-    phase: "active",
+    agentId: current.agentId ?? agentId,
+    phase: current.phase,
     retryCount: current.retryCount ?? 0,
     jobId: current.jobId ?? null,
     handback,
