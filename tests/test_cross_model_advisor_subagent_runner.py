@@ -867,6 +867,36 @@ class CodexRunnerLifecycleTest(HookHarness):
         self.assertEqual(1, len(records))
         self.assertIsNone(records[0]["handback"])
 
+    def test_handback_after_gate_deny_is_recorded_for_the_owning_runner(
+        self,
+    ) -> None:
+        # runner の稼働中に PreToolUse gate の deny が record を reroute-required に
+        # 変えても (agent_id は残る)、その runner の hand-back は記録され、SubagentStop が
+        # 採用する。
+        self.subagent_start("review", agent_id="agent-a")
+        self.assert_denied(
+            self.hook_response(
+                self.bash_payload(
+                    COMMANDS["review"],
+                    agent_type=RUNNERS["review"],
+                    run_in_background=True,
+                )
+            ),
+            RUNNERS["review"],
+        )
+        records = self.state_records()
+        self.assertEqual("reroute-required", records[0]["phase"])
+        self.assertEqual("agent-a", records[0]["agentId"])
+
+        self.handback("review", "success", agent_id="agent-a")
+        records = self.state_records()
+        self.assertEqual("reroute-required", records[0]["phase"])
+        self.assertEqual(
+            "success", records[0]["handback"]["footer"]["status"]
+        )
+        self.closing_stop("review", agent_id="agent-a")
+        self.assertEqual([], self.state_records())
+
     def test_malformed_runner_report_is_retryable_but_bounded(self) -> None:
         self.subagent_start("rescue")
         payload = {
@@ -1209,10 +1239,11 @@ class CodexRunnerFooterRobustnessTest(HookHarness):
 class CodexRunnerStopBeforeHandbackTest(HookHarness):
     """SubagentStop が PostToolUse (SubagentHandback) より先に発火する順序の契約。
 
-    Claude Code v2.1.353 以降、SubagentStop は SubagentHandback の実行中 (report を親へ
-    渡す前) に発火し、last_assistant_message に hand-back する report が入る。
-    PostToolUse (SubagentHandback) はその後に発火するため、SubagentStop が結論を出した
-    runner の record を作り直したり書き換えたりしてはならない。
+    Claude Code v2.1.353 以降、SubagentStop の last_assistant_message に hand-back する
+    report が入る (changelog に記載)。v2.1.353 で観測した限り、SubagentStop は
+    SubagentHandback の PreToolUse と PostToolUse の間に発火する。後から発火する
+    PostToolUse (SubagentHandback) は、SubagentStop が結論を出した runner の record を
+    作り直したり書き換えたりしてはならない。
     """
 
     def session_records(self, session_id: str) -> list[dict[str, object]]:
@@ -1275,6 +1306,23 @@ class CodexRunnerStopBeforeHandbackTest(HookHarness):
 
     def test_handback_without_active_record_creates_no_record(self) -> None:
         self.handback("rescue", "success")
+        self.assertEqual([], self.state_records())
+        self.assertIsNone(self.main_stop(background_tasks=[]))
+
+    def test_success_after_gate_deny_leaves_no_record_after_late_handback(
+        self,
+    ) -> None:
+        self.subagent_start("review", agent_id="agent-a")
+        self.hook_response(
+            self.bash_payload(
+                COMMANDS["review"],
+                agent_type=RUNNERS["review"],
+                run_in_background=True,
+            )
+        )
+        self.assertEqual("reroute-required", self.state_records()[0]["phase"])
+        self.subagent_stop("review", "success", agent_id="agent-a")
+        self.handback("review", "success", agent_id="agent-a")
         self.assertEqual([], self.state_records())
         self.assertIsNone(self.main_stop(background_tasks=[]))
 
