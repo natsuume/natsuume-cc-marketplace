@@ -509,6 +509,26 @@ class PrecompactCycleTest(PrecompactHandoffTestCase):
         self.assertIn("JSON を使う", self.run_hook(INJECT_PENDING, payload))
         self.assertFalse(pending.exists())
 
+    def test_handoff_taken_by_another_session_is_requested_again(self) -> None:
+        pending = self.write_handoff()
+        pending.rename(self.consumed(pending))
+        # 新しい周期の保存先 (秒単位の時刻を含む) が、消費済みのファイルと重ならないようにする。
+        time.sleep(1.1)
+        self.assert_blocks()
+        self.assertNotEqual("", self.run_tool_hook())
+
+    def test_older_handoff_of_the_session_is_retired_after_injection(self) -> None:
+        pending = self.write_handoff()
+        older = self.handoff_dir / f"pending-{SESSION_ID}-1000000000.md"
+        older.write_text("# older\n", encoding="utf-8")
+        other = self.handoff_dir / f"pending-{SESSION_ID}-other-1000000000.md"
+        other.write_text("# other session\n", encoding="utf-8")
+        self.assertNotIn("# older", self.run_inject())
+        self.assertFalse(pending.exists())
+        self.assertFalse(older.exists())
+        self.assertTrue(self.consumed(older).exists())
+        self.assertTrue(other.exists())
+
     def test_symlinked_handoff_is_not_injected(self) -> None:
         pending = self.request_handoff()
         secret = self.plain_directory / "secret.md"

@@ -108,6 +108,27 @@ cycle_handoff_is_written() {
   mtime=$(file_mtime "$CYCLE_HANDOFF_PATH") && [ "$mtime" -ge "$CYCLE_STARTED_AT" ]
 }
 
+# 注入後の改名先のパスを返す。
+consumed_path_of() {
+  printf '%s/consumed-%s\n' "${1%/*}" "${1##*/pending-}"
+}
+
+# この周期の handoff が、別の session に注入されて消費されたか。
+cycle_handoff_was_taken() {
+  [ ! -e "$CYCLE_HANDOFF_PATH" ] && [ -e "$(consumed_path_of "$CYCLE_HANDOFF_PATH")" ]
+}
+
+# 同じ session が以前の周期に書き、注入されずに残った handoff を消費済みにする。新しい handoff を
+# 注入した後に、古い内容が別の session へ渡ることを防ぐ。
+# 引数: $1=handoff ディレクトリ $2=サニタイズ済み session_id
+retire_older_handoffs() {
+  local pending
+  for pending in "$1/pending-$2-"*.md; do
+    [[ "${pending##*/pending-"$2"-}" =~ ^[0-9]+\.md$ ]] && [ -f "$pending" ] || continue
+    mv "$pending" "$(consumed_path_of "$pending")" 2>/dev/null
+  done
+}
+
 # pending の handoff が、圧縮を待っている session のものか。
 # 引数: $1=pending のパス $2=現在時刻 (epoch 秒)
 handoff_is_reserved() {

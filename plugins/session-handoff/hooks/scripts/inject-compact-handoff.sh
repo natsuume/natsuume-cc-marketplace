@@ -49,7 +49,7 @@ HANDOFF_DIR=${CYCLE_HANDOFF_PATH%/*}
 [ "$CYCLE_LOADED" -eq 0 ] && is_owned_directory "$HANDOFF_DIR" && cycle_handoff_is_written || exit 0
 
 # 先に改名し、同じ handoff が別の session の起動時にも注入されることを防ぐ。
-CONSUMED_PATH="$HANDOFF_DIR/consumed-${CYCLE_HANDOFF_PATH#"$HANDOFF_DIR/pending-"}"
+CONSUMED_PATH=$(consumed_path_of "$CYCLE_HANDOFF_PATH")
 mv "$CYCLE_HANDOFF_PATH" "$CONSUMED_PATH" 2>/dev/null || exit 0
 
 # 圧縮が handoff の作成から遅れて行われる場合があるため、いつの内容かを前置き文に示す。
@@ -60,4 +60,5 @@ if ! OUTPUT=$(render_handoff_context "$PREAMBLE" "$CONSUMED_PATH") ||
   mv "$CONSUMED_PATH" "$CYCLE_HANDOFF_PATH" 2>/dev/null
   exit 0
 fi
+retire_older_handoffs "$HANDOFF_DIR" "$SESSION_ID"
 printf '%s\n' "$OUTPUT"
