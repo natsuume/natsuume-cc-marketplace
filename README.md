@@ -38,7 +38,7 @@ claude plugin install git-guardrails@natsuume-plugins
 | [pre-merge-antigravity-review](#pre-merge-antigravity-review) | 0.1.0 | merge 前に current branch の PR の merge-base..HEAD の差分を Antigravity CLI (agy) で read-only でレビューし、parent-safe な report を返す runner subagent を提供するプラグイン (要 agy CLI + jq + gh) |
 | [rate-limit](#rate-limit) | 0.5.5 | Claude 自身がサブスクリプション usage limit (5h/週次の使用率と reset 時刻) を自律取得する `/rate-limit:status` Skill と、codex (OpenAI) の rate limit (週次枠使用率・reset 時刻) を取得する `/rate-limit:codex-status` Skill を提供するプラグイン。`/rate-limit:setup` で statusline キャッシュ連携を登録する |
 | [antigravity-rate-limit](#antigravity-rate-limit) | 0.1.2 | Antigravity CLI (agy) の利用枠 (モデルのグループごとの週次枠・5 時間枠の残り割合と reset 時刻) を取得する `/antigravity-rate-limit:status` Skill を提供するプラグイン。`--max-used-percent <N>` で閾値判定する |
-| [session-handoff](#session-handoff) | 1.0.1 | context 使用率が閾値を超えたら handoff ドキュメントの作成を促し、次のセッション (`/clear`・起動直後) にその内容を自動注入するプラグイン。`/session-handoff:setup` で natsuume-statusline のキャッシュ連携を登録する |
+| [session-handoff](#session-handoff) | 2.0.0 | 自動圧縮の直前に handoff ドキュメントを作成させ、圧縮後の同じ会話に自動注入するプラグイン。設定により、context 使用率が閾値を超えたら作成を促し、次のセッション (`/clear`・起動直後) に注入する方式も選べる |
 | [repo-analytics](#repo-analytics) | 0.2.10 | GitHub の issue/PR タイムラインから AI タスクのリードタイム (着手→PR ready) を分析し、生存バイアス・サイズ交絡を統制した推移レポート (Artifact + ターミナルサマリ) を生成するプラグイン |
 | [enforce-japanese-response](#enforce-japanese-response) | 0.2.0 | settings の `language` が日本語のとき、turn 末尾の応答や tool 呼び出しの合間のメッセージが英語で書かれていたら検知し、日本語で書き直させるプラグイン |
 
@@ -530,11 +530,14 @@ Antigravity CLI (`agy`) の利用枠 (モデルのグループごとの週次枠
 
 ## session-handoff
 
-context 使用率が閾値 (既定 75%) を超えたら handoff ドキュメントの作成を Claude に促し、次のセッション (`/clear` または起動直後) にその内容を自動注入するプラグインです。長時間セッションが context 圧縮や `/clear` を挟んでも、直前までの背景・進行中の作業・残作業を新セッションへ引き継げるようにします。
+会話の圧縮や `/clear` を挟んでも作業を引き継げるように、作業中の Claude に handoff ドキュメントを書かせ、圧縮後の会話や次のセッションに自動で注入するプラグインです。handoff を作成するタイミングは `handoff_timing` で選びます。
 
-検知 (`detect-context-threshold`, PostToolUse) と注入 (`inject-pending-handoff`, SessionStart) を使います。検知は 1 セッション 1 回のみ通知し (marker は「通知発行済み」の意味で「handoff 保存済み」ではありません)、注入は rename の atomic 性で **at-most-once** を保証します (24 時間を超えた pending は注入せず、30 日を超えたファイルは削除します)。
+- `pre-compact` (既定): 自動圧縮を最大 3 回延期して handoff を書かせ、圧縮後の同じ会話に注入します。context の残量が少ないとき、放置中の圧縮、手動の `/compact`、subagent の圧縮は延期しません。auto compact が有効で、Claude Code が v2.1.345 以降であることが前提です。
+- `threshold`: context 使用率が閾値 (既定 75%) を超えたら、handoff の作成と `/clear` の案内を 1 セッション 1 回促します。
 
-検知 hook が読む context 使用率は自プラグインでは取得できず、natsuume-statusline (v0.6.0+) が書き出すキャッシュ (`${TMPDIR:-/tmp}/natsuume-context-cache-<uid>/<session_id>.json`) に依存します。natsuume-statusline を使わない場合は、`/session-handoff:setup` で cache 専用の安定 launcher を登録できます。setup skill は既存の statusline 設定を分類し (natsuume-statusline 導入済み / 自 launcher 導入済み / 他 statusline / 未設定)、他の statusline を包む前には 1 段の連鎖検査 (自 launcher への平文参照、または `INNER_COMMAND_B64` 等の既知形式 base64 代入行を decode した中身への参照を検出) を行って二重ラップ・循環を防ぎます。連鎖検査をすり抜けた循環構成に対しては、launcher 自身が実行時の env 再帰ガードで無限再帰を切断します (rate-limit と同型の launcher パターン)。
+どちらの方式でも、作成から 24 時間以内の未消費の handoff は、`/clear` 後または起動直後のセッションに **at-most-once** で注入されます (30 日を超えたファイルは削除します)。
+
+`threshold` で使う検知 hook の context 使用率は自プラグインでは取得できず、natsuume-statusline (v0.6.0+) が書き出すキャッシュ (`${TMPDIR:-/tmp}/natsuume-context-cache-<uid>/<session_id>.json`) に依存します。natsuume-statusline を使わない場合は、`/session-handoff:setup` で cache 専用の安定 launcher を登録できます。setup skill は既存の statusline 設定を分類し (natsuume-statusline 導入済み / 自 launcher 導入済み / 他 statusline / 未設定)、他の statusline を包む前には 1 段の連鎖検査 (自 launcher への平文参照、または `INNER_COMMAND_B64` 等の既知形式 base64 代入行を decode した中身への参照を検出) を行って二重ラップ・循環を防ぎます。連鎖検査をすり抜けた循環構成に対しては、launcher 自身が実行時の env 再帰ガードで無限再帰を切断します (rate-limit と同型の launcher パターン)。
 
 ### 機能
 
@@ -542,7 +545,10 @@ context 使用率が閾値 (既定 75%) を超えたら handoff ドキュメン�
 
 | Hook 名 | イベント | 説明 |
 |---------|---------|------|
-| `detect-context-threshold` | PostToolUse (`*`) | context 使用率が閾値を超えたことを検知し、handoff 作成指示を注入する (1 セッション 1 回) |
+| `gate-precompact-handoff` | PreCompact (`auto`) | handoff が未作成なら自動圧縮を延期する (pre-compact 方式) |
+| `request-precompact-handoff` | PostToolUse / PostToolUseFailure (`*`) | 圧縮が延期された後、handoff の作成を指示する (pre-compact 方式) |
+| `inject-compact-handoff` | SessionStart (`compact`) | 圧縮後の同じ session に handoff を注入する (pre-compact 方式) |
+| `detect-context-threshold` | PostToolUse / PostToolUseFailure (`*`) | threshold 方式で、context 使用率が閾値を超えたことを検知し、handoff 作成指示を注入する (1 セッション 1 回) |
 | `inject-pending-handoff` | SessionStart (`clear\|startup`) | 直近の pending を自動注入する (at-most-once) |
 
 #### Skills
@@ -555,17 +561,18 @@ context 使用率が閾値 (既定 75%) を超えたら handoff ドキュメン�
 
 | 項目 | 意味 | 既定値 |
 |---|---|---|
-| `threshold` | 検知 hook が handoff 作成を促す context 使用率 (%)。1〜99 の数値 (小数可) | `75` |
+| `handoff_timing` | handoff を作成するタイミング (`pre-compact` または `threshold`) | `pre-compact` |
+| `threshold` | `threshold` 方式で handoff 作成を促す context 使用率 (%)。1〜99 の数値 (小数可) | `75` |
 
-`/config` パネル、または `~/.claude/settings.json` の `pluginConfigs["session-handoff@natsuume-plugins"].options.threshold` で変更します (project の settings.json では設定できません)。
+`/config` パネル、または `~/.claude/settings.json` の `pluginConfigs["session-handoff@natsuume-plugins"].options` で変更します (project の settings.json では設定できません)。
 
 ### スコープ外
 
-Stop hook による handoff 作成の強制、transcript のパースによる使用率算出、同一セッション内の再警告は行いません。
+Stop hook による handoff 作成の強制、threshold 方式での transcript のパースによる使用率算出と同一セッション内の再警告は行いません。
 
 ### キーワード
 
-`session-handoff` `context-window` `handoff` `session-start` `statusline` `cache` `hook` `skill`
+`session-handoff` `context-window` `handoff` `auto-compact` `session-start` `statusline` `cache` `hook` `skill`
 
 ---
 

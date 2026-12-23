@@ -54,7 +54,7 @@ def body_for_context_length(target: int, remaining: list[Path]) -> str:
 
 def degraded_notice(consumed_path: Path) -> str:
     return (
-        "(session-handoff) 直前セッションの handoff が長いため本文は注入していない。"
+        "(session-handoff) handoff が長いため本文は注入していない。"
         f"`{consumed_path}` を Read で全文読了してから作業を開始すること。"
     )
 
@@ -373,7 +373,7 @@ class SessionHandoffHooksContractTest(unittest.TestCase):
     """hooks/hooks.json の配送契約。
 
     consumer (inject-pending-handoff.sh) は SessionStart の `clear|startup` にだけ
-    登録し、PreCompact には登録しない。producer (detect-context-threshold.sh) は
+    登録する (`compact` は inject-compact-handoff.sh が受け持つ)。producer (detect-context-threshold.sh) は
     ツールの成否を問わず閾値検知を行うため、matcher `*` で PostToolUse と
     PostToolUseFailure の両方に同じ引数で登録する。
     """
@@ -386,23 +386,14 @@ class SessionHandoffHooksContractTest(unittest.TestCase):
     def load_hooks() -> dict:
         return json.loads(HOOKS.read_text(encoding="utf-8"))["hooks"]
 
-    def test_precompact_entry_removed_and_session_start_matcher_narrowed(self) -> None:
-        hooks = self.load_hooks()
-
-        self.assertNotIn("PreCompact", hooks)
-
-        session_start_groups = hooks["SessionStart"]
-        self.assertEqual(1, len(session_start_groups))
-        self.assertEqual("clear|startup", session_start_groups[0]["matcher"])
-
-        commands = [handler["command"] for handler in session_start_groups[0]["hooks"]]
-        self.assertTrue(
-            any(
-                command.endswith("/hooks/scripts/inject-pending-handoff.sh")
-                for command in commands
-            ),
-            commands,
-        )
+    def test_pending_consumer_is_registered_only_for_clear_and_startup(self) -> None:
+        matchers = [
+            group["matcher"]
+            for group in self.load_hooks()["SessionStart"]
+            for handler in group["hooks"]
+            if handler["command"].endswith("/hooks/scripts/inject-pending-handoff.sh")
+        ]
+        self.assertEqual(["clear|startup"], matchers)
 
     def test_detection_hook_is_registered_for_tool_success_and_failure(self) -> None:
         hooks = self.load_hooks()

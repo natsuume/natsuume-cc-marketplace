@@ -1,13 +1,20 @@
 {
   "name": "session-handoff",
-  "version": "1.0.1",
+  "version": "2.0.0",
   "author": {"name": "natsuume", "url": "https://github.com/natsuume"},
-  "description": "context 閾値超過時に handoff を作成・引き継ぐ",
+  "description": "圧縮前や閾値超過時に handoff を作成・引き継ぐ",
   "userConfig": {
+    "handoff_timing": {
+      "type": "string",
+      "title": "handoff を作成するタイミング",
+      "description": "pre-compact: 自動圧縮の直前に作成し、圧縮後の同じ会話に注入する / threshold: context 使用率が threshold 以上になったときに作成を促し、/clear を案内する",
+      "options": ["pre-compact", "threshold"],
+      "default": "pre-compact"
+    },
     "threshold": {
       "type": "number",
       "title": "handoff 作成を促す context 使用率 (%)",
-      "description": "context 使用率がこの値以上になったとき、handoff ドキュメントの作成を促す (1〜99)",
+      "description": "handoff_timing が threshold のとき、context 使用率がこの値以上になったら handoff ドキュメントの作成を促す (1〜99)",
       "default": 75,
       "min": 1,
       "max": 99

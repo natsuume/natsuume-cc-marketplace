@@ -154,9 +154,13 @@ EXPECTED_COMMAND_HOOKS: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] 
         ("SubagentStop", script_path("auto-mark.sh"), ()),
     ),
     "session-handoff": (
+        ("PreCompact", script_path("gate-precompact-handoff.sh"), ()),
         ("PostToolUse", script_path("detect-context-threshold.sh"), ()),
+        ("PostToolUse", script_path("request-precompact-handoff.sh"), ()),
         ("PostToolUseFailure", script_path("detect-context-threshold.sh"), ()),
+        ("PostToolUseFailure", script_path("request-precompact-handoff.sh"), ()),
         ("SessionStart", script_path("inject-pending-handoff.sh"), ()),
+        ("SessionStart", script_path("inject-compact-handoff.sh"), ()),
     ),
     "ui-discipline": (
         ("SessionStart", script_path("inject-ui-rules.sh"), ()),
@@ -219,8 +223,8 @@ EXPECTED_DESCRIPTION_DIGESTS: dict[str, tuple[int, str] | None] = {
         "a8f4f094d367b1b103dd24debba4609df7f9bc95a1f17074ce37d1beb2973f0f",
     ),
     "session-handoff": (
-        220,
-        "90626da44b2df5eeae7466555da039d3d02912b2ecd145ec8ad1297ce0e93d72",
+        378,
+        "27f69af4319d92753b8a557da8bd1d1984dd88b736507d84f0fa91c00b0889ba",
     ),
     "ui-discipline": (
         560,
@@ -268,7 +272,7 @@ EXPECTED_PLUGIN_VERSIONS: dict[str, str] = {
     "pre-merge-antigravity-review": "0.1.0",
     "rate-limit": "0.5.5",
     "antigravity-rate-limit": "0.1.2",
-    "session-handoff": "1.0.1",
+    "session-handoff": "2.0.0",
     "repo-analytics": "0.2.10",
     "enforce-japanese-response": "0.2.0",
 }
