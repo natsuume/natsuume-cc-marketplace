@@ -124,8 +124,9 @@ cycle_handoff_was_taken() {
 retire_older_handoffs() {
   local pending
   for pending in "$1/pending-$2-"*.md; do
-    [[ "${pending##*/pending-"$2"-}" =~ ^[0-9]+\.md$ ]] && [ -f "$pending" ] || continue
-    mv "$pending" "$(consumed_path_of "$pending")" 2>/dev/null
+    if [[ "${pending##*/pending-"$2"-}" =~ ^[0-9]+\.md$ ]] && [ -f "$pending" ]; then
+      mv "$pending" "$(consumed_path_of "$pending")" 2>/dev/null
+    fi
   done
 }
 
