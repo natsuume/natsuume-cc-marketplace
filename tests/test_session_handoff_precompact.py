@@ -32,6 +32,7 @@ SCRIPTS = PLUGIN / "hooks" / "scripts"
 GATE = SCRIPTS / "gate-precompact-handoff.sh"
 REQUEST = SCRIPTS / "request-precompact-handoff.sh"
 INJECT = SCRIPTS / "inject-compact-handoff.sh"
+INJECT_PENDING = SCRIPTS / "inject-pending-handoff.sh"
 DETECT = SCRIPTS / "detect-context-threshold.sh"
 PLUGIN_MANIFEST = PLUGIN / ".claude-plugin" / "plugin.json"
 HOOKS = PLUGIN / "hooks" / "hooks.json"
@@ -48,6 +49,8 @@ IDLE_SECONDS = 300
 # 周期の有効期間 (秒)。過ぎたら handoff を書き直させる。
 CYCLE_SECONDS = 1800
 CONTEXT_LIMIT = 8000
+# 書かれた handoff を、圧縮を待つ session のために確保しておく秒数。
+RESERVATION_SECONDS = 300
 
 
 @unittest.skipUnless(shutil.which("jq"), "hook の実行には jq が要る")
@@ -89,11 +92,14 @@ class PrecompactHandoffTestCase(unittest.TestCase):
     # -- fixture ------------------------------------------------------------
 
     @staticmethod
-    def assistant_entry(used_tokens: int, *, sidechain: bool = False) -> dict:
+    def assistant_entry(
+        used_tokens: int, *, sidechain: bool = False, response_id: str = "msg_1"
+    ) -> dict:
         return {
             "type": "assistant",
             "isSidechain": sidechain,
             "message": {
+                "id": response_id,
                 "content": [{"type": "text", "text": "ok"}],
                 "usage": {
                     "input_tokens": 2,
@@ -127,7 +133,7 @@ class PrecompactHandoffTestCase(unittest.TestCase):
             input=json.dumps(payload),
             text=True,
             capture_output=True,
-            cwd=str(self.repo),
+            cwd=str(self.tmpdir),
             env=self.env,
             timeout=60,
         )
@@ -265,6 +271,52 @@ class PrecompactGateTest(PrecompactHandoffTestCase):
         self.assert_blocks()
         self.write_transcript(used, self.tool_result_entry("x" * 30_000))
         self.assert_passes()
+
+    def test_tool_results_between_entries_of_one_response_are_counted(self) -> None:
+        """並列なツール実行では、1 つの応答のエントリの間にツール結果が記録される。"""
+        used = WINDOW - MIN_REMAINING_TOKENS - 1_000
+        large_result = self.tool_result_entry("x" * 30_000)
+        self.write_transcript(used, large_result, self.assistant_entry(used))
+        self.assert_passes()
+        self.write_transcript(
+            used, large_result, self.assistant_entry(used, response_id="msg_2")
+        )
+        self.assert_blocks()
+
+    def test_attachments_visible_to_the_model_are_counted(self) -> None:
+        used = WINDOW - MIN_REMAINING_TOKENS - 1_000
+        large = "x" * 30_000
+        for attachment, counted in (
+            ({"type": "hook_additional_context", "content": [large]}, True),
+            ({"type": "unknown_future_type", "text": large}, True),
+            ({"type": "hook_success", "content": "", "stdout": large}, False),
+            ({"type": "prompt_snapshot", "systemPrompt": large}, False),
+        ):
+            with self.subTest(type=attachment["type"]):
+                self.write_transcript(
+                    used, {"type": "attachment", "attachment": attachment}
+                )
+                if counted:
+                    self.assert_passes()
+                else:
+                    self.assert_blocks()
+
+    def test_image_is_not_counted_by_its_encoded_length(self) -> None:
+        image = {
+            "type": "image",
+            "source": {"type": "base64", "data": "A" * 1_500_000},
+        }
+        entry = self.tool_result_entry("")
+        entry["message"]["content"][0]["content"] = [image]
+        self.write_transcript(700_000, entry)
+        self.assert_blocks()
+
+    def test_repository_path_with_a_newline_keeps_the_block_limit(self) -> None:
+        repo = self.repo.with_name("repo\nwith-newline")
+        self.repo.rename(repo)
+        for _ in range(MAX_BLOCKS):
+            self.assert_blocks(cwd=str(repo))
+        self.assert_passes(cwd=str(repo))
 
     def test_sidechain_usage_is_ignored(self) -> None:
         self.write_transcript(700_000, self.assistant_entry(WINDOW, sidechain=True))
@@ -409,6 +461,29 @@ class PrecompactCycleTest(PrecompactHandoffTestCase):
         os.utime(pending, (written_at, written_at))
         self.assert_blocks()
         self.assertNotEqual("", self.run_tool_hook())
+
+    def test_other_session_does_not_take_a_handoff_waiting_for_compaction(self) -> None:
+        pending = self.write_handoff()
+        for source in ("startup", "clear"):
+            with self.subTest(source=source):
+                payload = self.base_payload(
+                    "SessionStart", source=source, session_id="another-session"
+                )
+                self.assertEqual("", self.run_hook(INJECT_PENDING, payload))
+                self.assertTrue(pending.exists())
+        self.assertIn("JSON を使う", self.run_inject())
+
+    def test_abandoned_handoff_is_available_to_the_next_session(self) -> None:
+        """圧縮されないまま session が終わった handoff は、次の session に引き継ぐ。"""
+        pending = self.write_handoff()
+        self.age_cycle(RESERVATION_SECONDS + 120)
+        written_at = time.time() - RESERVATION_SECONDS - 60
+        os.utime(pending, (written_at, written_at))
+        payload = self.base_payload(
+            "SessionStart", source="startup", session_id="another-session"
+        )
+        self.assertIn("JSON を使う", self.run_hook(INJECT_PENDING, payload))
+        self.assertFalse(pending.exists())
 
     def test_symlinked_handoff_is_not_injected(self) -> None:
         pending = self.request_handoff()

@@ -12,4 +12,55 @@
 #      出力が model に届かないため、指示を消費しない)
 #   3. 状態ディレクトリを安全に用意できない
 
-exit 0
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd) || exit 0
+# shellcheck source=lib/common.sh
+. "$SCRIPT_DIR/lib/common.sh" || exit 0
+# shellcheck source=lib/precompact-cycle.sh
+. "$SCRIPT_DIR/lib/precompact-cycle.sh" || exit 0
+
+[ "$(handoff_timing)" = "pre-compact" ] || exit 0
+command -v jq >/dev/null 2>&1 || exit 0
+
+INPUT=$(cat)
+{
+  IFS= read -r -d '' HOOK_EVENT
+  IFS= read -r -d '' RAW_SESSION_ID
+  IFS= read -r -d '' AGENT_ID
+  IFS= read -r -d '' CWD
+  IFS= read -r -d '' IS_INTERRUPT
+  IFS= read -r -d '' WINDOW_SIZE
+} < <(
+  printf '%s' "$INPUT" | jq -j '
+    [.hook_event_name, .session_id, .agent_id, .cwd, .is_interrupt,
+      (.context_window | objects | .context_window_size) // ""]
+    | map((. // "" | tostring), ([0] | implode))
+    | add
+  ' 2>/dev/null
+)
+
+[ -z "$AGENT_ID" ] && [ "$IS_INTERRUPT" != "true" ] || exit 0
+
+SESSION_ID=$(sanitize_session_id "$RAW_SESSION_ID")
+set_cycle_dir "$SESSION_ID" || exit 0
+cycle_dir_is_usable || prepare_cycle_dir || exit 0
+
+if [[ "$WINDOW_SIZE" =~ ^[0-9]+$ ]]; then
+  record_window_size "$WINDOW_SIZE"
+fi
+
+[ -d "$CYCLE_DIR/request" ] || exit 0
+HANDOFF_DIR=$(resolve_handoff_dir "$CWD") || exit 0
+load_cycle "$HANDOFF_DIR" "$SESSION_ID" || exit 0
+
+OUTPUT=$(jq -n --arg event "$HOOK_EVENT" --arg path "$CYCLE_HANDOFF_PATH" \
+  --rawfile template "$SCRIPT_DIR/../prompts/precompact-handoff-instruction.md" '{
+  hookSpecificOutput: {
+    hookEventName: $event,
+    additionalContext: ($template | split("__HANDOFF_PATH__") | join($path))
+  }
+}' 2>/dev/null)
+[ -n "$OUTPUT" ] || exit 0
+
+# 並列なツール実行で同時に発火しても、rmdir に成功した 1 プロセスだけが指示を出す。
+rmdir "$CYCLE_DIR/request" 2>/dev/null || exit 0
+printf '%s\n' "$OUTPUT"

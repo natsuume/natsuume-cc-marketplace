@@ -10,7 +10,7 @@
 #   4. handoff ディレクトリの検証 (symlink 拒否・ディレクトリ確認・所有確認)
 #   5. pending-*.md / consumed-*.md を走査し、各候補ファイルを検証 (symlink 拒否・
 #      通常ファイル確認・所有確認) したうえで mtime を取得。30 日超は削除 (best-effort)、
-#      24 時間以内の pending のみを新しい順の候補とする
+#      24 時間以内の pending のみを新しい順の候補とする (圧縮を待っている session のものは除く)
 #   6. 候補なしなら無音 exit
 #   7. rename-first claim: 新しい順に pending- → consumed- への mv を試み、
 #      成功した最初の 1 件だけを採用する (mv の atomic 性で at-most-once を保証)
@@ -22,11 +22,13 @@
 #   9. 手順 8 の途中で失敗したら (長さ計測の失敗を含む)、出力前に限り consumed- → pending-
 #      へ best-effort で差し戻してから無音終了する
 
-# additionalContext として注入する文字数 (Unicode code point 数) の上限。Claude Code は
-# additionalContext を 10,000 文字で打ち切り、超過分をファイルへ退避して先頭 2,000 文字の
-# プレビューに置き換える。その上限は UTF-16 code unit 基準で数えられうるため、code point
-# 基準の計測との差 (サロゲートペア等) を吸収する安全マージンとして 8,000 にする。
-CONTEXT_CHAR_LIMIT=8000
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd) || exit 0
+# shellcheck source=lib/common.sh
+. "$SCRIPT_DIR/lib/common.sh" || exit 0
+# shellcheck source=lib/precompact-cycle.sh
+. "$SCRIPT_DIR/lib/precompact-cycle.sh" || exit 0
+# shellcheck source=lib/handoff-context.sh
+. "$SCRIPT_DIR/lib/handoff-context.sh" || exit 0
 
 if ! command -v jq >/dev/null 2>&1; then
   exit 0
@@ -99,7 +101,8 @@ for f in "$HANDOFF_DIR"/pending-*.md "$HANDOFF_DIR"/consumed-*.md; do
 
   case "$f" in
     */pending-*.md)
-      if [ "$age" -le "$TWENTY_FOUR_HOURS" ]; then
+      # 圧縮を待っている session の handoff は、その session に注入するため対象にしない。
+      if [ "$age" -le "$TWENTY_FOUR_HOURS" ] && ! handoff_is_reserved "$f" "$NOW"; then
         # handoff filename は producer が sanitized/固定文字だけで生成する。repository の絶対
         # path は改行を含みうるため、newline sort には安全な basename だけを渡し、claim 時に
         # HANDOFF_DIR と再結合する。
@@ -151,22 +154,7 @@ if [ -z "$claimed_path" ]; then
   exit 0
 fi
 
-# 8. 採用した handoff を読み、preamble + handoff 全文 + 残り pending の列挙を連結する。
-PROMPTS_DIR=$(cd "$(dirname "$0")/../prompts" 2>/dev/null && pwd)
-PREAMBLE=$(cat "$PROMPTS_DIR/inject-preamble.md" 2>/dev/null)
-if [ -z "$PREAMBLE" ]; then
-  # 9. 出力前の失敗。best-effort で pending に差し戻してから無音終了する。
-  mv "$consumed_path" "$claimed_path" 2>/dev/null
-  exit 0
-fi
-
-HANDOFF_BODY=$(cat "$consumed_path" 2>/dev/null)
-if [ -z "$HANDOFF_BODY" ]; then
-  mv "$consumed_path" "$claimed_path" 2>/dev/null
-  exit 0
-fi
-
-# 残り pending の列挙は全文注入と縮退注入の両方で同じ文字列を使うため、先に組み立てる。
+# 8. 採用した handoff を、前置き文・残り pending の列挙とともに出力 JSON へ変換する。
 LISTING=""
 if [ "${#remaining_paths[@]}" -gt 0 ]; then
   LISTING="他にも直近の handoff が残っています:"
@@ -176,43 +164,9 @@ if [ "${#remaining_paths[@]}" -gt 0 ]; then
   done
 fi
 
-CONTEXT="$PREAMBLE
-
-$HANDOFF_BODY"
-if [ -n "$LISTING" ]; then
-  CONTEXT="$CONTEXT
-
-$LISTING"
-fi
-
-# 長さは jq の length で Unicode code point 数として計測する (byte 数ではない)。本文は
-# 上限を大きく超えうるため、コマンドライン引数 (OS の引数長上限がある) ではなく標準入力で渡す。
-CONTEXT_LENGTH=$(printf '%s' "$CONTEXT" | jq -Rs 'length' 2>/dev/null)
-if ! [[ "$CONTEXT_LENGTH" =~ ^[0-9]+$ ]]; then
-  mv "$consumed_path" "$claimed_path" 2>/dev/null
-  exit 0
-fi
-
-# 上限を超える場合は本文を注入せず、consumed 側の handoff ファイルを Read するよう
-# 指示する定型文へ縮退する。handoff ファイルは consumed 側に残し、pending には戻さない。
-if [ "$CONTEXT_LENGTH" -gt "$CONTEXT_CHAR_LIMIT" ]; then
-  CONTEXT="$PREAMBLE
-
-(session-handoff) 直前セッションの handoff が長いため本文は注入していない。\`$consumed_path\` を Read で全文読了してから作業を開始すること。"
-  if [ -n "$LISTING" ]; then
-    CONTEXT="$CONTEXT
-
-$LISTING"
-  fi
-fi
-
-CONTEXT_JSON=$(jq -n --arg evt "$HOOK_EVENT" --arg ctx "$CONTEXT" '{
-  hookSpecificOutput: {
-    hookEventName: $evt,
-    additionalContext: $ctx
-  }
-}' 2>/dev/null)
-if [ -z "$CONTEXT_JSON" ]; then
+# 9. 出力前の失敗では、best-effort で pending に差し戻してから無音終了する。
+if ! CONTEXT_JSON=$(render_handoff_context "$SCRIPT_DIR/../prompts/inject-preamble.md" "$consumed_path" "$LISTING") ||
+  [ -z "$CONTEXT_JSON" ]; then
   mv "$consumed_path" "$claimed_path" 2>/dev/null
   exit 0
 fi

@@ -12,4 +12,50 @@
 #   2. SessionStart の compact でない、または subagent の圧縮 (agent_id が非空)
 #   3. git 管理外、または handoff ディレクトリ・状態ディレクトリが安全に読めない
 
-exit 0
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd) || exit 0
+# shellcheck source=lib/common.sh
+. "$SCRIPT_DIR/lib/common.sh" || exit 0
+# shellcheck source=lib/precompact-cycle.sh
+. "$SCRIPT_DIR/lib/precompact-cycle.sh" || exit 0
+# shellcheck source=lib/handoff-context.sh
+. "$SCRIPT_DIR/lib/handoff-context.sh" || exit 0
+
+[ "$(handoff_timing)" = "pre-compact" ] || exit 0
+command -v jq >/dev/null 2>&1 || exit 0
+
+INPUT=$(cat)
+{
+  IFS= read -r -d '' HOOK_EVENT
+  IFS= read -r -d '' SOURCE
+  IFS= read -r -d '' RAW_SESSION_ID
+  IFS= read -r -d '' AGENT_ID
+  IFS= read -r -d '' CWD
+} < <(
+  printf '%s' "$INPUT" | jq -j '
+    [.hook_event_name, .source, .session_id, .agent_id, .cwd]
+    | map((. // "" | tostring), ([0] | implode))
+    | add
+  ' 2>/dev/null
+)
+
+[ "$HOOK_EVENT" = "SessionStart" ] && [ "$SOURCE" = "compact" ] && [ -z "$AGENT_ID" ] || exit 0
+
+SESSION_ID=$(sanitize_session_id "$RAW_SESSION_ID")
+HANDOFF_DIR=$(resolve_handoff_dir "$CWD") || exit 0
+set_cycle_dir "$SESSION_ID" && cycle_dir_is_usable && is_owned_directory "$HANDOFF_DIR" || exit 0
+
+load_cycle "$HANDOFF_DIR" "$SESSION_ID"
+CYCLE_LOADED=$?
+end_cycle
+[ "$CYCLE_LOADED" -eq 0 ] && cycle_handoff_is_written || exit 0
+
+# 先に改名し、同じ handoff が別の session の起動時にも注入されることを防ぐ。
+CONSUMED_PATH="$HANDOFF_DIR/consumed-${CYCLE_HANDOFF_PATH#"$HANDOFF_DIR/pending-"}"
+mv "$CYCLE_HANDOFF_PATH" "$CONSUMED_PATH" 2>/dev/null || exit 0
+
+if ! OUTPUT=$(render_handoff_context "$SCRIPT_DIR/../prompts/inject-compact-preamble.md" "$CONSUMED_PATH") ||
+  [ -z "$OUTPUT" ]; then
+  mv "$CONSUMED_PATH" "$CYCLE_HANDOFF_PATH" 2>/dev/null
+  exit 0
+fi
+printf '%s\n' "$OUTPUT"

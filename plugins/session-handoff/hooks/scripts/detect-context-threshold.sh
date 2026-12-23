@@ -15,6 +15,7 @@
 # 案内する導線は skill 側の責務)。
 #
 # 判定順序 (途中の失敗はすべて無音 exit 0。fail-open でセッションを壊さない):
+#   0. userConfig の handoff_timing が threshold でない
 #   1. jq 不在
 #   2. agent_id が非空 (subagent 内での実行)、または is_interrupt が true (ユーザ中断)
 #   3. session_id 欠落 / サニタイズ後空
@@ -30,6 +31,10 @@
 #
 # marker はディレクトリであり、「通知を発行済み」を意味する (handoff が実際に保存された
 # ことまでは保証しない)。Claude 側の Write 失敗までは再通知しない。
+
+# shellcheck source=lib/common.sh
+. "$(dirname "$0")/lib/common.sh" || exit 0
+[ "$(handoff_timing)" = "threshold" ] || exit 0
 
 if ! command -v jq >/dev/null 2>&1; then
   exit 0
