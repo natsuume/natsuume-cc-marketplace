@@ -5,12 +5,15 @@
 # (次の圧縮では新しい handoff を書かせる)。
 #
 # 対象は gate-precompact-handoff.sh が保存先を決めた handoff だけで、他の session の pending には
-# 触れない。handoff が書かれていなければ何も注入せず、周期だけを終える。
+# 触れない。handoff が書かれていないか、最終更新から 24 時間を過ぎていれば何も注入せず、周期だけを
+# 終える。
 #
 # 次のいずれかに該当すれば何もしない:
 #   1. handoff_timing が pre-compact でない、または jq が無い
 #   2. SessionStart の compact でない、または subagent の圧縮 (agent_id が非空)
 #   3. handoff ディレクトリ・状態ディレクトリが安全に読めない
+
+HANDOFF_MAX_AGE_SECONDS=$((24 * 3600))
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd) || exit 0
 # shellcheck source=lib/common.sh
@@ -45,7 +48,8 @@ set_cycle_dir "$SESSION_ID" && cycle_dir_is_usable || exit 0
 # handoff を改名してから周期を終える。先に周期を終えると、改名までの間に別の session が起動した
 # とき、その session に handoff が渡るため。
 CONSUMED_PATH=""
-if load_cycle "$SESSION_ID" && is_owned_directory "${CYCLE_HANDOFF_PATH%/*}" && cycle_handoff_is_written; then
+if load_cycle "$SESSION_ID" && is_owned_directory "${CYCLE_HANDOFF_PATH%/*}" && cycle_handoff_is_written &&
+  [ $(($(date +%s) - $(file_mtime "$CYCLE_HANDOFF_PATH"))) -le "$HANDOFF_MAX_AGE_SECONDS" ]; then
   HANDOFF_DIR=${CYCLE_HANDOFF_PATH%/*}
   CONSUMED_PATH=$(consumed_path_of "$CYCLE_HANDOFF_PATH")
   mv "$CYCLE_HANDOFF_PATH" "$CONSUMED_PATH" 2>/dev/null || CONSUMED_PATH=""

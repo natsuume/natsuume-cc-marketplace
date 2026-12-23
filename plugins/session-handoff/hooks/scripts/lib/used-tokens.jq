@@ -17,10 +17,12 @@ def is_record_only_attachment:
 def last_call_usage:
   ([.iterations | arrays | .[] | select(type == "object" and .type == "message")] | last) // .;
 
+# 入力側の値が無い usage は context の量を表さないため、0 を返して測定値として使わない。
 def response_tokens:
   .message.usage | last_call_usage
-  | (.input_tokens // 0) + (.cache_read_input_tokens // 0)
-    + (.cache_creation_input_tokens // 0) + (.output_tokens // 0);
+  | ((.input_tokens // 0) + (.cache_read_input_tokens // 0)
+      + (.cache_creation_input_tokens // 0)) as $input
+  | if $input > 0 then $input + (.output_tokens // 0) else 0 end;
 
 def is_image: type == "object" and .type == "image";
 

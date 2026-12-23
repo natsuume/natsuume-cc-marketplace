@@ -159,9 +159,10 @@ EXPECTED_COMMAND_HOOKS: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] 
         ("PostToolUse", script_path("request-precompact-handoff.sh"), ()),
         ("PostToolUseFailure", script_path("detect-context-threshold.sh"), ()),
         ("PostToolUseFailure", script_path("request-precompact-handoff.sh"), ()),
-        ("PostModelSwitch", script_path("forget-window-on-model-switch.sh"), ()),
+        ("PostModelSwitch", script_path("forget-window-size.sh"), ()),
         ("SessionStart", script_path("inject-pending-handoff.sh"), ()),
         ("SessionStart", script_path("inject-compact-handoff.sh"), ()),
+        ("SessionStart", script_path("forget-window-size.sh"), ()),
     ),
     "ui-discipline": (
         ("SessionStart", script_path("inject-ui-rules.sh"), ()),
@@ -224,8 +225,8 @@ EXPECTED_DESCRIPTION_DIGESTS: dict[str, tuple[int, str] | None] = {
         "a8f4f094d367b1b103dd24debba4609df7f9bc95a1f17074ce37d1beb2973f0f",
     ),
     "session-handoff": (
-        417,
-        "40dd493bd7eb21b225d81150db47beb420da37ef8c355040f97ab01f47a7f079",
+        441,
+        "9fc3986856d180a530cc4d83acc0b0f9dac10ea7352c125ccd1e1e7dab444ed7",
     ),
     "ui-discipline": (
         560,

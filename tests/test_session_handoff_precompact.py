@@ -32,7 +32,7 @@ SCRIPTS = PLUGIN / "hooks" / "scripts"
 GATE = SCRIPTS / "gate-precompact-handoff.sh"
 REQUEST = SCRIPTS / "request-precompact-handoff.sh"
 INJECT = SCRIPTS / "inject-compact-handoff.sh"
-FORGET_WINDOW = SCRIPTS / "forget-window-on-model-switch.sh"
+FORGET_WINDOW = SCRIPTS / "forget-window-size.sh"
 INJECT_PENDING = SCRIPTS / "inject-pending-handoff.sh"
 DETECT = SCRIPTS / "detect-context-threshold.sh"
 PLUGIN_MANIFEST = PLUGIN / ".claude-plugin" / "plugin.json"
@@ -305,7 +305,7 @@ class PrecompactGateTest(PrecompactHandoffTestCase):
     def test_response_without_usage_is_counted_by_its_content(self) -> None:
         used = WINDOW - MIN_REMAINING_TOKENS - 1_000
         entry = self.assistant_entry(used, response_id="msg_2")
-        entry["message"]["usage"] = {"input_tokens": 0, "output_tokens": 0}
+        entry["message"]["usage"] = {"input_tokens": 0, "output_tokens": 50}
         self.write_transcript(used, entry)
         self.assert_blocks()
         entry["message"]["content"][0]["text"] = "x" * 30_000
@@ -357,11 +357,16 @@ class PrecompactGateTest(PrecompactHandoffTestCase):
         self.run_tool_hook(context_window={"context_window_size": 200_000})
         self.assert_passes()
 
-    def test_model_switch_discards_the_recorded_window(self) -> None:
-        """切り替え後の model の window が分かるまでは延期しない。"""
-        payload = self.base_payload("PostModelSwitch", to_model="claude-haiku-4-5")
-        self.assertEqual("", self.run_hook(FORGET_WINDOW, payload))
-        self.assert_passes()
+    def test_model_switch_and_resume_discard_the_recorded_window(self) -> None:
+        """現在の model の window が分かるまでは延期しない。"""
+        for payload in (
+            self.base_payload("PostModelSwitch", to_model="claude-haiku-4-5"),
+            self.base_payload("SessionStart", source="resume"),
+        ):
+            with self.subTest(event=payload["hook_event_name"]):
+                self.run_tool_hook()
+                self.assertEqual("", self.run_hook(FORGET_WINDOW, payload))
+                self.assert_passes()
         self.run_tool_hook()
         self.assert_blocks()
 
@@ -556,6 +561,14 @@ class PrecompactCycleTest(PrecompactHandoffTestCase):
         self.assert_blocks()
         self.assertNotEqual("", self.run_tool_hook())
 
+    def test_handoff_older_than_a_day_is_not_injected(self) -> None:
+        pending = self.write_handoff()
+        two_days = 2 * 24 * 3600
+        self.age_cycle(two_days)
+        written_at = time.time() - two_days + 60
+        os.utime(pending, (written_at, written_at))
+        self.assertEqual("", self.run_inject())
+
     def test_older_handoff_of_the_session_is_retired_after_injection(self) -> None:
         pending = self.write_handoff()
         older = self.handoff_dir / f"pending-{SESSION_ID}-1000000000.md"
@@ -605,6 +618,7 @@ class HandoffTimingConfigurationTest(PrecompactHandoffTestCase):
             ("PostToolUse", "*", REQUEST.name),
             ("PostToolUseFailure", "*", REQUEST.name),
             ("PostModelSwitch", "*", FORGET_WINDOW.name),
+            ("SessionStart", "resume", FORGET_WINDOW.name),
             ("SessionStart", "compact", INJECT.name),
         }
         registered = {
