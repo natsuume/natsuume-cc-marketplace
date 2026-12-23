@@ -88,7 +88,8 @@ handoff の保存先は `<git-dir>/session-handoff/` です。`.git/` 配下は 
 
 - `clear` / `startup` で既存 pending 全般を対象にする
 - pre-compact 方式で圧縮を待っている session の handoff は、書かれてから 5 分間は対象にしない
-  (別の session が先に受け取ることを防ぐ)
+  (別の session が先に受け取ることを防ぐ)。handoff を書いた session 自身を、圧縮される前にこの
+  5 分以内で `/clear` した場合も注入されない
 - 走査対象は `<git-dir>/session-handoff/` 配下の `pending-*.md` (mtime 24 時間以内のもの)。
   30 日を超えたファイルは best-effort で削除する
 - **at-most-once**: 複数セッションが同時に起動しても、rename (`pending-` → `consumed-`)

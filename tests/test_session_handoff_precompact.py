@@ -319,6 +319,26 @@ class PrecompactGateTest(PrecompactHandoffTestCase):
             self.assert_blocks(cwd=str(repo))
         self.assert_passes(cwd=str(repo))
 
+    def test_response_with_several_model_calls_uses_the_last_call(self) -> None:
+        """advisor を使った応答では、usage の最上位が全呼び出しの合計になる。"""
+
+        def call(kind: str, tokens: int) -> dict[str, object]:
+            return {"type": kind, "input_tokens": 2, "cache_read_input_tokens": tokens}
+
+        for last_call_tokens, blocks in ((600_000, True), (WINDOW - 10_000, False)):
+            with self.subTest(last_call_tokens=last_call_tokens):
+                entry = self.assistant_entry(1_200_000)
+                entry["message"]["usage"]["iterations"] = [
+                    call("message", 590_000),
+                    call("advisor_message", 500_000),
+                    call("message", last_call_tokens),
+                ]
+                self.transcript.write_text(json.dumps(entry) + "\n", encoding="utf-8")
+                if blocks:
+                    self.assert_blocks()
+                else:
+                    self.assert_passes()
+
     def test_sidechain_usage_is_ignored(self) -> None:
         self.write_transcript(700_000, self.assistant_entry(WINDOW, sidechain=True))
         self.assert_blocks()

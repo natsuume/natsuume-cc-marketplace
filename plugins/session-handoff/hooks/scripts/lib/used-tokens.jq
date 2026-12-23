@@ -12,8 +12,13 @@ def image_tokens: 5000;
 def is_record_only_attachment:
   .type == "prompt_snapshot" or .type == "deferred_tools_record" or .type == "thinking_drop";
 
+# advisor のように 1 つの応答の中で model が複数回呼ばれると、usage の最上位は全回の合計になる。
+# context を占める量は、main 会話の最後の呼び出し (iterations の最後の message) の値で求める。
+def last_call_usage:
+  ([.iterations | arrays | .[] | select(type == "object" and .type == "message")] | last) // .;
+
 def response_tokens:
-  .message.usage
+  .message.usage | last_call_usage
   | (.input_tokens // 0) + (.cache_read_input_tokens // 0)
     + (.cache_creation_input_tokens // 0) + (.output_tokens // 0);
 
