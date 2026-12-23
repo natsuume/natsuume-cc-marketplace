@@ -1,6 +1,7 @@
 """session-handoff の検知 hook (detect-context-threshold.sh) の契約。
 
-検知 hook は context 使用率キャッシュを読み、閾値 (既定 75%) 以上であれば handoff
+検知 hook は userConfig `handoff_timing` が `threshold` のときだけ動く。context 使用率
+キャッシュを読み、閾値 (既定 75%) 以上であれば handoff
 作成指示を additionalContext として 1 セッション 1 回だけ注入する。閾値は plugin の
 userConfig `threshold` で変更でき、hook には環境変数 `CLAUDE_PLUGIN_OPTION_THRESHOLD`
 として渡る。1〜99 の範囲外・非数値の場合は既定値を使う。判定は
@@ -34,6 +35,8 @@ FAILURE_EVENT = "PostToolUseFailure"
 SESSION_ID = "session-handoff-producer"
 DEFAULT_THRESHOLD = 75
 THRESHOLD_OPTION_ENV = "CLAUDE_PLUGIN_OPTION_THRESHOLD"
+# 検知 hook は handoff_timing が threshold のときだけ動く。
+TIMING_OPTION_ENV = "CLAUDE_PLUGIN_OPTION_HANDOFF_TIMING"
 # userConfig に置き換えて受け付けなくなった環境変数。
 REMOVED_THRESHOLD_ENV = "SESSION_HANDOFF_THRESHOLD"
 # 既定閾値 (75) を超える値と、下回る値。
@@ -68,6 +71,7 @@ class ContextThresholdDetectionTest(unittest.TestCase):
         self.env["GIT_CONFIG_SYSTEM"] = str(empty_git_config)
         # 閾値は既定値 (75) で検査する。
         self.env.pop(THRESHOLD_OPTION_ENV, None)
+        self.env[TIMING_OPTION_ENV] = "threshold"
         self.env.pop(REMOVED_THRESHOLD_ENV, None)
 
         subprocess.run(

@@ -9,7 +9,8 @@ session-handoff plugin の hook (`detect-context-threshold.sh`) は、natsuume-s
 が書き出す context 使用率キャッシュ (`${TMPDIR:-/tmp}/natsuume-context-cache-<uid>/<session_id>.json`)
 を advisory 用途で読む consumer です。本 skill は、このキャッシュが書き出される状態を用意します。
 
-**必須ではありません。** 未実行でも hook 自体はエラーにならず動作しますが、cache が無い/古い間は
+**必要になるのは、userConfig の `handoff_timing` が `threshold` の場合だけです。** 既定の
+`pre-compact` は、このキャッシュを使いません。`threshold` でも必須ではなく、未実行でも hook 自体はエラーにならず動作しますが、cache が無い/古い間は
 閾値検知 (userConfig の `threshold` 以上になったときの handoff 作成促進) が発火しません。
 
 ## 1. 現在の状態を確認する

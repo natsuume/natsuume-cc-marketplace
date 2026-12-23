@@ -128,9 +128,9 @@
     {
       "name": "session-handoff",
       "source": "./plugins/session-handoff",
-      "description": "context 閾値超過時に handoff を作成・引き継ぐ",
-      "version": "1.0.1",
-      "keywords": ["session-handoff", "context-window", "handoff", "session-start", "statusline", "cache", "hook", "skill"]
+      "description": "圧縮前や閾値超過時に handoff を作成・引き継ぐ",
+      "version": "2.0.0",
+      "keywords": ["session-handoff", "context-window", "handoff", "auto-compact", "session-start", "statusline", "cache", "hook", "skill"]
     },
     {
       "name": "repo-analytics",

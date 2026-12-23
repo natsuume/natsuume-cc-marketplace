@@ -1,6 +1,18 @@
 {
-  "description": "session-handoff の配送経路: PostToolUse (matcher \"*\") で context 使用率キャッシュを参照し、閾値超過時に handoff 作成指示を 1 セッション 1 回注入する。SessionStart の clear|startup は既存 pending を at-most-once 注入する。失敗時は session を止めない。詳細な保証差と検証方法は plugin README を参照。",
+  "description": "session-handoff の配送経路。userConfig の handoff_timing で方式を切り替える。pre-compact (既定): PreCompact の auto で圧縮を延期し、PostToolUse / PostToolUseFailure で handoff の作成を指示し、SessionStart の compact で同じ session に注入する。PostModelSwitch と SessionStart の resume では記録済みの window の大きさを消す。threshold: PostToolUse / PostToolUseFailure で context 使用率の閾値超過を検知し、handoff の作成を 1 セッション 1 回指示する。SessionStart の clear|startup は方式に依らず既存 pending を at-most-once 注入する。失敗時は session を止めない。",
   "hooks": {
+    "PreCompact": [
+      {
+        "matcher": "auto",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/gate-precompact-handoff.sh",
+            "args": []
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "*",
@@ -8,6 +20,11 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/detect-context-threshold.sh",
+            "args": []
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/request-precompact-handoff.sh",
             "args": []
           }
         ]
@@ -21,6 +38,23 @@
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/detect-context-threshold.sh",
             "args": []
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/request-precompact-handoff.sh",
+            "args": []
+          }
+        ]
+      }
+    ],
+    "PostModelSwitch": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/forget-window-size.sh",
+            "args": []
           }
         ]
       }
@@ -32,6 +66,26 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/inject-pending-handoff.sh",
+            "args": []
+          }
+        ]
+      },
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/inject-compact-handoff.sh",
+            "args": []
+          }
+        ]
+      },
+      {
+        "matcher": "resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/forget-window-size.sh",
             "args": []
           }
         ]

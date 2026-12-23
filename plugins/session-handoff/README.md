@@ -1,27 +1,75 @@
 # session-handoff プラグイン
 
-context 使用率が閾値を超えたときに handoff ドキュメントの作成を促します。作成された handoff は
-次の session start で自動注入され、context 圧縮や `/clear` を挟んでも直前までの作業を引き継げる
-ようにします。
+会話の圧縮や `/clear` を挟んでも作業を引き継げるように、作業中の Claude に handoff ドキュメントを
+書かせ、圧縮後の会話や次のセッションに自動で注入します。
 
 ## バージョン
 
-v1.0.1
+v2.0.0
 
 ## 機能概要
 
-producer と consumer で構成されます。
+handoff を作成するタイミングは、設定項目 `handoff_timing` で 2 つの方式から選びます。
 
-1. **producer (`detect-context-threshold.sh`, PostToolUse / PostToolUseFailure)**: context
-   使用率が閾値 (既定 75%) を超えたことをツール実行のたびに検知し、超えていれば handoff
-   ドキュメントの作成を Claude に促す指示を注入する
-2. **consumer (`inject-pending-handoff.sh`, SessionStart)**: 新しい context になる `clear` /
-   `startup` で、直近 24 時間以内に作成された未消費の handoff があれば、その内容を前置き文とともに
-   自動注入する
+| `handoff_timing` | 作成のきっかけ | 引き継ぎ先 | 前提 |
+|---|---|---|---|
+| `pre-compact` (既定) | 自動圧縮の直前 | 圧縮後の同じ会話 | auto compact が有効で、Claude Code が v2.1.345 以降であること |
+| `threshold` | context 使用率が閾値 (既定 75%) を超えたとき | `/clear` 後または新しく起動したセッション | context 使用率キャッシュが書き出されていること ([後述](#producer-依存-context-使用率キャッシュ)) |
+
+本プラグインの読み込みには Claude Code v2.1.271 以降が必要です。
+
+auto compact を無効にしている場合、`pre-compact` では handoff が作成されません。`threshold` を
+選んでください。
+
+どちらの方式でも、作成から 24 時間以内の未消費の handoff は、`/clear` 後または新しく起動した
+セッションに注入されます。
 
 ## hook の動作と境界
 
+### pre-compact 方式の hook
+
+PreCompact hook は圧縮を止められますが、会話中の Claude に指示を渡せません。そのため、次の hook が session ごとの
+状態を共有し、順に動作します。
+
+1. **延期 (`gate-precompact-handoff.sh`, PreCompact `auto`)**: handoff が未作成なら自動圧縮を延期する。
+   会話は圧縮されないまま続く
+2. **指示 (`request-precompact-handoff.sh`, PostToolUse / PostToolUseFailure `*`)**: 圧縮が延期された
+   後の最初のツール実行で、handoff の作成を指示する
+3. **通過**: 次に自動圧縮が起動したとき、handoff が書かれていれば延期しない
+4. **注入 (`inject-compact-handoff.sh`, SessionStart `compact`)**: 同じ session の handoff を圧縮後の
+   会話に注入し、ファイルを `consumed-` に改名する。最終更新から 24 時間を過ぎた handoff は注入しない。
+   次の圧縮では新しい handoff を書かせる
+
+次の場合は圧縮を延期しません。
+
+- **1 回の圧縮につき既に 3 回延期した**: Claude が指示に従わない場合に、延期を繰り返さないため。
+  このとき handoff は注入されない
+- **context の残量が 25,000 トークン未満、または見積もれない**: 圧縮を遅らせて上限に達すると、
+  リクエスト自体が失敗するため。window の大きさは PostToolUse の入力 (Claude Code v2.1.345 以降) から、
+  使用量は transcript の末尾にある直近の応答の usage と、その後のツール結果や添付の量から求める。
+  model を切り替えた後と session を再開した後は、次のツール実行で window の大きさが分かるまで見積もれない
+- **transcript が 5 分を超えて更新されていない**: 放置中の会話の圧縮 (idle compaction) では Claude が
+  動いておらず、延期しても handoff が書かれないため
+- **手動の `/compact`、subagent の圧縮、git リポジトリ外のセッション**
+
+最初に延期してから圧縮されないまま 30 分を過ぎた場合は、次の自動圧縮の前に handoff を書き直させ、
+延期の回数も数え直します。
+
+handoff の保存先は `<git-dir>/session-handoff/` です。`.git/` 配下は Claude Code の保護対象の
+ため、`default` / `acceptEdits` の permission mode では書き込みに許可の確認が出て、`dontAsk` では拒否
+されます。`auto` では classifier が許可するかどうかを決めます。書き込めなかった場合は、3 回延期した
+後に handoff なしで圧縮されます。
+
+auto-compact window を model の上限と同じ大きさ (1M の model で 1M) にすると、圧縮が起動した時点の
+残量は約 33,000 トークンしかなく、handoff を書く前に残量の下限を下回って圧縮されることがあります。
+`/autocompact` で window を上限より小さくすると、この状況を避けられます。
+
+要約を裏で先に作る機能 (`precomputeCompactionEnabled`) が働いたときに PreCompact hook がいつ
+発火するかは、未検証です。
+
 ### 検知 hook (PostToolUse / PostToolUseFailure, matcher `*`)
+
+`handoff_timing` が `threshold` のときだけ動作します。
 
 - **成功したツール実行も失敗したツール実行も検知対象**: ツールが 0 で終了した実行は
   PostToolUse、非 0 で終了した実行は PostToolUseFailure に配信される。どちらでも context
@@ -44,6 +92,9 @@ producer と consumer で構成されます。
 ### 注入 hook (SessionStart, matcher `clear|startup`)
 
 - `clear` / `startup` で既存 pending 全般を対象にする
+- pre-compact 方式で圧縮を待っている session の handoff は、書かれてから 5 分間は対象にしない
+  (別の session が先に受け取ることを防ぐ)。handoff を書いた session 自身を、圧縮される前にこの
+  5 分以内で `/clear` した場合も注入されない
 - 走査対象は `<git-dir>/session-handoff/` 配下の `pending-*.md` (mtime 24 時間以内のもの)。
   30 日を超えたファイルは best-effort で削除する
 - **at-most-once**: 複数セッションが同時に起動しても、rename (`pending-` → `consumed-`)
@@ -60,6 +111,8 @@ producer と consumer で構成されます。
   余裕を持たせた上限にしている
 
 ## producer 依存 (context 使用率キャッシュ)
+
+この節と次の setup Skill は、`handoff_timing` を `threshold` にする場合だけ必要です。
 
 検知 hook が読む context 使用率は、自プラグインでは取得できません。以下のいずれかで
 `${TMPDIR:-/tmp}/natsuume-context-cache-<uid>/<session_id>.json` にキャッシュが書き出されている
@@ -113,13 +166,14 @@ decode に失敗し、かつ自 launcher が既に存在する場合は、循環
 
 ## 設定
 
-閾値は plugin の設定項目 (`userConfig`) で変更します。
+plugin の設定項目 (`userConfig`) で変更します。
 
 | 項目 | 意味 | 既定値 |
 |---|---|---|
-| `threshold` | 検知 hook が handoff 作成を促す context 使用率 (%)。1〜99 の数値 (小数可)。範囲外・非数値の場合は既定値を使う | `75` |
+| `handoff_timing` | handoff を作成するタイミング。`pre-compact` または `threshold`。それ以外の値は既定値として扱う | `pre-compact` |
+| `threshold` | `handoff_timing` が `threshold` のとき、handoff 作成を促す context 使用率 (%)。1〜99 の数値 (小数可)。範囲外・非数値の場合は既定値を使う | `75` |
 
-`/config` パネルの「handoff 作成を促す context 使用率 (%)」の行から変更できます (Claude Code v2.1.269 以降)。
+`/config` パネルの「handoff を作成するタイミング」「handoff 作成を促す context 使用率 (%)」の行から変更できます。
 値は `~/.claude/settings.json` の `pluginConfigs` に保存されるため、次のように直接書いても設定できます。
 
 ```json
@@ -127,6 +181,7 @@ decode に失敗し、かつ自 launcher が既に存在する場合は、循環
   "pluginConfigs": {
     "session-handoff@natsuume-plugins": {
       "options": {
+        "handoff_timing": "threshold",
         "threshold": 80
       }
     }
@@ -142,20 +197,21 @@ Claude Code は `pluginConfigs` を user settings (`~/.claude/settings.json`) �
 repository root で次を実行します。
 
 ```bash
-python3 -m unittest tests.test_session_handoff_consumer
-bash -n plugins/session-handoff/hooks/scripts/*.sh plugins/session-handoff/scripts/*.sh
+python3 -m unittest tests.test_session_handoff_precompact tests.test_session_handoff_producer tests.test_session_handoff_consumer
+bash -n plugins/session-handoff/hooks/scripts/*.sh plugins/session-handoff/hooks/scripts/lib/*.sh plugins/session-handoff/scripts/*.sh
 jq empty plugins/session-handoff/hooks/hooks.json
 ```
 
-fixture は、hidden temp から pending への atomic 保存、`clear` / `startup` の at-most-once 消費、
-wrong-event / 再実行時 no-op、missing cache 時の exit 0 警告を検証します。
+テストは、pre-compact 方式で圧縮を止める条件と止めない条件、作成の指示が 1 回だけ出ること、圧縮後の
+注入と消費、閾値検知の境界、`clear` / `startup` の at-most-once 消費を検証します。
 
 ## スコープ外
 
-- **Stop hook による handoff 作成の強制**: 閾値超過時の指示注入のみを行い、Claude が実際に
-  ファイルを書いたかどうかまでは検証・強制しません
-- **transcript からの使用率算出**: context 使用率はキャッシュ経由だけで取得します
-- **同一セッション内の再警告**: 1 セッション 1 回の通知のみで、閾値を超え続けても再通知は
+- **Stop hook による handoff 作成の強制**: どちらの方式でも、handoff を書くまでターンの終了を
+  止めることはしません
+- **threshold 方式での transcript からの使用率算出**: 閾値の判定に使う context 使用率は、キャッシュ経由
+  だけで取得します
+- **threshold 方式での同一セッション内の再警告**: 1 セッション 1 回の通知のみで、閾値を超え続けても再通知は
   行いません
 
 ## インストール
@@ -165,7 +221,8 @@ claude plugin marketplace add natsuume/natsuume-cc-marketplace
 claude plugin install session-handoff@natsuume-plugins
 ```
 
-context 使用率キャッシュの producer が未構成の場合は、続けて setup skill を実行してください。
+`handoff_timing` を `threshold` にして使う場合に、context 使用率キャッシュの producer が未構成なら、
+続けて setup skill を実行してください。
 
 ```
 /session-handoff:setup
@@ -179,14 +236,18 @@ context 使用率キャッシュの producer が未構成の場合は、続け�
 
 | Hook 名 | イベント | 説明 |
 |---------|---------|------|
-| `detect-context-threshold` | PostToolUse / PostToolUseFailure (`*`) | context 使用率が閾値を超えたことを検知し、handoff 作成指示を注入する (1 セッション 1 回) |
+| `gate-precompact-handoff` | PreCompact (`auto`) | handoff が未作成なら自動圧縮を延期する (pre-compact 方式) |
+| `request-precompact-handoff` | PostToolUse / PostToolUseFailure (`*`) | 圧縮が延期された後、handoff の作成を指示する (pre-compact 方式) |
+| `inject-compact-handoff` | SessionStart (`compact`) | 圧縮後の同じ session に handoff を注入する (pre-compact 方式) |
+| `forget-window-size` | PostModelSwitch (`*`) / SessionStart (`resume`) | model の切り替え時と session の再開時に、記録済みの window の大きさを消す (pre-compact 方式) |
+| `detect-context-threshold` | PostToolUse / PostToolUseFailure (`*`) | threshold 方式で、context 使用率が閾値を超えたことを検知し、handoff 作成指示を注入する (1 セッション 1 回) |
 | `inject-pending-handoff` | SessionStart (`clear\|startup`) | 直近 24 時間以内の未消費 handoff を自動注入する (at-most-once) |
 
 ### Skills
 
 | スキル名 | コマンド | 説明 |
 |---------|---------|------|
-| setup | `/session-handoff:setup` | context cache producer を構成する |
+| setup | `/session-handoff:setup` | threshold 方式で使う context cache producer を構成する |
 
 ### スクリプト
 
@@ -202,4 +263,4 @@ context 使用率キャッシュの producer が未構成の場合は、続け�
 
 ## キーワード
 
-`session-handoff` `context-window` `handoff` `session-start` `statusline` `cache` `hook` `skill`
+`session-handoff` `context-window` `handoff` `auto-compact` `session-start` `statusline` `cache` `hook` `skill`
