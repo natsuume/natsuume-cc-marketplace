@@ -6,8 +6,9 @@
 # 状態は session ごとのディレクトリ ${TMPDIR:-/tmp}/session-handoff-<uid>/precompact/<session_id>/
 # に置く:
 #   window   : model の context window の大きさ (トークン)。PostToolUse の入力から記録する
-#   cycle    : 1 行目=周期の開始時刻 (epoch 秒) 2 行目=圧縮を止めた回数 3 行目=handoff のファイル名
-#              (リポジトリの絶対パスは改行を含みうるため、行単位の状態ファイルには書かない)
+#   cycle    : 1 行目=周期の開始時刻 (epoch 秒) 2 行目=圧縮を止めた回数
+#   path     : handoff の保存先の絶対パス。途中で cwd が別のリポジトリに移っても同じファイルを
+#              参照するよう、周期の開始時に決めた値を使い続ける。改行を含みうるため単独で置く
 #   request/ : 「handoff の作成をまだ指示していない」ことを表すディレクトリ。rmdir に成功した
 #              1 プロセスだけが指示を出す
 
@@ -57,41 +58,45 @@ record_window_size() {
   [ "$(read_window_size)" = "$1" ] || write_state_file window "$1"
 }
 
+forget_window_size() {
+  rm -f "$CYCLE_DIR/window" 2>/dev/null
+}
+
 read_window_size() {
   cat "$CYCLE_DIR/window" 2>/dev/null
 }
 
 # cycle を CYCLE_STARTED_AT / CYCLE_BLOCK_COUNT / CYCLE_HANDOFF_PATH に読み込む。
 # ファイル名がこの session の pending でない場合は壊れた状態とみなして失敗する。
-# 引数: $1=handoff ディレクトリ $2=サニタイズ済み session_id
+# 引数: $1=サニタイズ済み session_id
 load_cycle() {
-  local handoff_name
-  { read -r CYCLE_STARTED_AT && read -r CYCLE_BLOCK_COUNT && IFS= read -r handoff_name; } \
+  { read -r CYCLE_STARTED_AT && read -r CYCLE_BLOCK_COUNT; } \
     2>/dev/null <"$CYCLE_DIR/cycle" || return 1
   [[ "$CYCLE_STARTED_AT" =~ ^[0-9]+$ && "$CYCLE_BLOCK_COUNT" =~ ^[0-9]+$ ]] || return 1
-  case "$handoff_name" in
-    */*) return 1 ;;
-    "pending-$2-"*.md) CYCLE_HANDOFF_PATH="$1/$handoff_name" ;;
+  # コマンド置換は末尾の改行を落とすが、パスは必ず .md で終わるため影響しない。
+  CYCLE_HANDOFF_PATH=$(cat "$CYCLE_DIR/path" 2>/dev/null)
+  case "${CYCLE_HANDOFF_PATH##*/}" in
+    "pending-$1-"*.md) ;;
     *) return 1 ;;
   esac
 }
 
 save_cycle() {
   write_state_file cycle "$CYCLE_STARTED_AT
-$CYCLE_BLOCK_COUNT
-${CYCLE_HANDOFF_PATH##*/}"
+$CYCLE_BLOCK_COUNT"
 }
 
-# 新しい周期を始める。引数は load_cycle と同じで、$3=現在時刻 (epoch 秒)。
+# 新しい周期を始める。
+# 引数: $1=handoff ディレクトリ $2=サニタイズ済み session_id $3=現在時刻 (epoch 秒)
 start_cycle() {
   CYCLE_STARTED_AT="$3"
   CYCLE_BLOCK_COUNT=0
   CYCLE_HANDOFF_PATH="$1/pending-$2-$3.md"
-  save_cycle && mkdir -p "$CYCLE_DIR/request" 2>/dev/null
+  write_state_file path "$CYCLE_HANDOFF_PATH" && save_cycle && mkdir -p "$CYCLE_DIR/request" 2>/dev/null
 }
 
 end_cycle() {
-  rm -f "$CYCLE_DIR/cycle" 2>/dev/null
+  rm -f "$CYCLE_DIR/cycle" "$CYCLE_DIR/path" 2>/dev/null
   rmdir "$CYCLE_DIR/request" 2>/dev/null
 }
 
@@ -110,6 +115,6 @@ handoff_is_reserved() {
   name=${1##*/pending-}
   session_id=${name%-*.md}
   set_cycle_dir "$session_id" && cycle_dir_is_usable &&
-    load_cycle "${1%/*}" "$session_id" && [ "$CYCLE_HANDOFF_PATH" = "$1" ] || return 1
+    load_cycle "$session_id" && [ "$CYCLE_HANDOFF_PATH" = "$1" ] || return 1
   mtime=$(file_mtime "$1") && [ $(($2 - mtime)) -le "$HANDOFF_RESERVATION_SECONDS" ]
 }

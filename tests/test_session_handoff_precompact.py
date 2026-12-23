@@ -32,6 +32,7 @@ SCRIPTS = PLUGIN / "hooks" / "scripts"
 GATE = SCRIPTS / "gate-precompact-handoff.sh"
 REQUEST = SCRIPTS / "request-precompact-handoff.sh"
 INJECT = SCRIPTS / "inject-compact-handoff.sh"
+FORGET_WINDOW = SCRIPTS / "forget-window-on-model-switch.sh"
 INJECT_PENDING = SCRIPTS / "inject-pending-handoff.sh"
 DETECT = SCRIPTS / "detect-context-threshold.sh"
 PLUGIN_MANIFEST = PLUGIN / ".claude-plugin" / "plugin.json"
@@ -326,6 +327,14 @@ class PrecompactGateTest(PrecompactHandoffTestCase):
         self.run_tool_hook(context_window={"context_window_size": 200_000})
         self.assert_passes()
 
+    def test_model_switch_discards_the_recorded_window(self) -> None:
+        """切り替え後の model の window が分かるまでは延期しない。"""
+        payload = self.base_payload("PostModelSwitch", to_model="claude-haiku-4-5")
+        self.assertEqual("", self.run_hook(FORGET_WINDOW, payload))
+        self.assert_passes()
+        self.run_tool_hook()
+        self.assert_blocks()
+
     def test_symlinked_handoff_directory_passes(self) -> None:
         self.handoff_dir.symlink_to(self.plain_directory)
         self.assert_passes()
@@ -399,10 +408,15 @@ class PrecompactCycleTest(PrecompactHandoffTestCase):
 
     def test_compaction_injects_and_consumes_the_handoff(self) -> None:
         pending = self.write_handoff()
+        updated_at = time.strftime(
+            "%Y-%m-%d %H:%M", time.localtime(pending.stat().st_mtime)
+        )
         self.assert_passes()
         context = self.additional_context(self.run_inject(), "SessionStart")
         self.assertEqual(
-            PREAMBLE.read_text(encoding="utf-8").rstrip("\n")
+            PREAMBLE.read_text(encoding="utf-8")
+            .rstrip("\n")
+            .replace("__UPDATED_AT__", updated_at)
             + "\n\n# 決定事項\nJSON を使う",
             context,
         )
@@ -452,6 +466,16 @@ class PrecompactCycleTest(PrecompactHandoffTestCase):
         self.assertNotIn("字字字", context)
         self.assertIn(str(self.consumed(pending)), context)
         self.assertIn("Read", context)
+
+    def test_cycle_keeps_its_handoff_when_the_cwd_moves(self) -> None:
+        """handoff を書いた後に cwd が別の場所へ移っても、同じ handoff を参照する。"""
+        other_repo = self.repo.with_name("other-repo")
+        subprocess.run(
+            ["git", "init", "-q", str(other_repo)], check=True, env=self.env
+        )
+        self.write_handoff()
+        self.assert_passes(cwd=str(other_repo))
+        self.assertIn("JSON を使う", self.run_inject(cwd=str(other_repo)))
 
     def test_expired_cycle_requests_a_fresh_handoff(self) -> None:
         """handoff を書いた後に圧縮されないまま時間が経ったら、書き直させる。"""
@@ -521,6 +545,7 @@ class HandoffTimingConfigurationTest(PrecompactHandoffTestCase):
             ("PreCompact", "auto", GATE.name),
             ("PostToolUse", "*", REQUEST.name),
             ("PostToolUseFailure", "*", REQUEST.name),
+            ("PostModelSwitch", "*", FORGET_WINDOW.name),
             ("SessionStart", "compact", INJECT.name),
         }
         registered = {

@@ -165,7 +165,8 @@ if [ "${#remaining_paths[@]}" -gt 0 ]; then
 fi
 
 # 9. 出力前の失敗では、best-effort で pending に差し戻してから無音終了する。
-if ! CONTEXT_JSON=$(render_handoff_context "$SCRIPT_DIR/../prompts/inject-preamble.md" "$consumed_path" "$LISTING") ||
+PREAMBLE=$(cat "$SCRIPT_DIR/../prompts/inject-preamble.md" 2>/dev/null)
+if ! CONTEXT_JSON=$(render_handoff_context "$PREAMBLE" "$consumed_path" "$LISTING") ||
   [ -z "$CONTEXT_JSON" ]; then
   mv "$consumed_path" "$claimed_path" 2>/dev/null
   exit 0

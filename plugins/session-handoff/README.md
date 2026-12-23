@@ -28,8 +28,8 @@ auto compact を無効にしている場合、`pre-compact` では handoff が�
 
 ### pre-compact 方式の hook
 
-PreCompact hook は圧縮を止められますが、会話中の Claude に指示を渡せません。そのため、3 つの hook が session ごとの
-状態を共有し、次の順に動作します。
+PreCompact hook は圧縮を止められますが、会話中の Claude に指示を渡せません。そのため、次の hook が session ごとの
+状態を共有し、順に動作します。
 
 1. **延期 (`gate-precompact-handoff.sh`, PreCompact `auto`)**: handoff が未作成なら自動圧縮を延期する。
    会話は圧縮されないまま続く
@@ -45,7 +45,8 @@ PreCompact hook は圧縮を止められますが、会話中の Claude に指�
   このとき handoff は注入されない
 - **context の残量が 25,000 トークン未満、または見積もれない**: 圧縮を遅らせて上限に達すると、
   リクエスト自体が失敗するため。window の大きさは PostToolUse の入力 (Claude Code v2.1.345 以降) から、
-  使用量は transcript の末尾にある直近の応答の usage と、その後のツール結果の量から求める
+  使用量は transcript の末尾にある直近の応答の usage と、その後のツール結果や添付の量から求める。
+  model を切り替えた後は、次のツール実行で window の大きさが分かるまで見積もれない
 - **transcript が 5 分を超えて更新されていない**: 放置中の会話の圧縮 (idle compaction) では Claude が
   動いておらず、延期しても handoff が書かれないため
 - **手動の `/compact`、subagent の圧縮、git リポジトリ外のセッション**
@@ -232,6 +233,7 @@ claude plugin install session-handoff@natsuume-plugins
 | `gate-precompact-handoff` | PreCompact (`auto`) | handoff が未作成なら自動圧縮を延期する (pre-compact 方式) |
 | `request-precompact-handoff` | PostToolUse / PostToolUseFailure (`*`) | 圧縮が延期された後、handoff の作成を指示する (pre-compact 方式) |
 | `inject-compact-handoff` | SessionStart (`compact`) | 圧縮後の同じ session に handoff を注入する (pre-compact 方式) |
+| `forget-window-on-model-switch` | PostModelSwitch (`*`) | model の切り替え時に、記録済みの window の大きさを消す (pre-compact 方式) |
 | `detect-context-threshold` | PostToolUse / PostToolUseFailure (`*`) | threshold 方式で、context 使用率が閾値を超えたことを検知し、handoff 作成指示を注入する (1 セッション 1 回) |
 | `inject-pending-handoff` | SessionStart (`clear\|startup`) | 直近 24 時間以内の未消費 handoff を自動注入する (at-most-once) |
 

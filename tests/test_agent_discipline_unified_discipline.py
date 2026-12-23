@@ -8,8 +8,8 @@ agent-discipline はメインセッションのモデルを判定せず、全モ
   存在せず、hooks.json は ``PostModelSwitch`` を登録しない。``UserPromptSubmit`` は ``USER_PROMPT_SUBMIT_COMMANDS`` の順に command hook を
   実行する。hooks.json の ``description`` は現行のファイル名だけを書き、モデル判定の仕組みに
   言及しない。リポジトリのファイル (git の追跡対象と、.gitignore に該当しない未追跡ファイル。
-  本ファイルを除く) に、存在しないファイル・hook event の名前 (``REMOVED_NAME_FRAGMENTS``)
-  への参照が無い。
+  本ファイルを除く) に、存在しないファイルの名前 (``REMOVED_NAME_FRAGMENTS``) への参照が無く、
+  agent-discipline のファイルには ``PostModelSwitch`` への参照も無い。
 - inject-always.sh (``InjectAlwaysTest``、SessionStart): stdin の ``.model`` と
   ``transcript_path`` を読まず、出力はモデルに依らず同一である。state file
   (``model-<sid>``) と pending マーカー (``pending-model-<sid>``) を作成も削除もしない。
@@ -121,8 +121,11 @@ REMOVED_NAME_FRAGMENTS = (
     "part-self-gate",
     "resolve-model-on-prompt",
     "update-model-on-switch",
-    "PostModelSwitch",
 )
+
+# agent-discipline だけが参照してはならない名前。event 自体は Claude Code に存在し、他の plugin は
+# 使ってよい。
+AGENT_DISCIPLINE_REMOVED_NAME_FRAGMENTS = ("PostModelSwitch",)
 
 PLUGIN_ROOT_PLACEHOLDER = "${CLAUDE_PLUGIN_ROOT}"
 
@@ -457,14 +460,19 @@ class HooksJsonTest(unittest.TestCase):
         description = self.manifest["description"]
         present = [
             phrase
-            for phrase in (*DESCRIPTION_FORBIDDEN_PHRASES, *REMOVED_NAME_FRAGMENTS)
+            for phrase in (
+                *DESCRIPTION_FORBIDDEN_PHRASES,
+                *REMOVED_NAME_FRAGMENTS,
+                *AGENT_DISCIPLINE_REMOVED_NAME_FRAGMENTS,
+            )
             if phrase in description
         ]
         self.assertEqual([], present, f"description に残る語: {present}")
 
 
 class RemovedNameReferenceTest(unittest.TestCase):
-    """リポジトリのファイルに、存在しないファイル・hook event の名前への参照が無い。
+    """リポジトリのファイルに、存在しないファイルの名前への参照が無い。agent-discipline の
+    ファイルには、撤去した hook event の名前への参照も無い。
 
     本ファイルは存在しないことの期待値としてそれらの名前を持つため走査から除く。
     """
@@ -482,7 +490,10 @@ class RemovedNameReferenceTest(unittest.TestCase):
             if path.resolve() == this_file or path.is_symlink() or not path.is_file():
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
-            for fragment in REMOVED_NAME_FRAGMENTS:
+            fragments = REMOVED_NAME_FRAGMENTS
+            if relative.startswith("plugins/agent-discipline/"):
+                fragments += AGENT_DISCIPLINE_REMOVED_NAME_FRAGMENTS
+            for fragment in fragments:
                 if fragment in text:
                     offenders.append(f"{relative}: {fragment}")
         self.assertEqual([], offenders, "\n".join(offenders))

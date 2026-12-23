@@ -1,5 +1,5 @@
 {
-  "description": "session-handoff の配送経路。userConfig の handoff_timing で方式を切り替える。pre-compact (既定): PreCompact の auto で圧縮を延期し、PostToolUse / PostToolUseFailure で handoff の作成を指示し、SessionStart の compact で同じ session に注入する。threshold: PostToolUse / PostToolUseFailure で context 使用率の閾値超過を検知し、handoff の作成を 1 セッション 1 回指示する。SessionStart の clear|startup は方式に依らず既存 pending を at-most-once 注入する。失敗時は session を止めない。",
+  "description": "session-handoff の配送経路。userConfig の handoff_timing で方式を切り替える。pre-compact (既定): PreCompact の auto で圧縮を延期し、PostToolUse / PostToolUseFailure で handoff の作成を指示し、SessionStart の compact で同じ session に注入する。PostModelSwitch では記録済みの window の大きさを消す。threshold: PostToolUse / PostToolUseFailure で context 使用率の閾値超過を検知し、handoff の作成を 1 セッション 1 回指示する。SessionStart の clear|startup は方式に依らず既存 pending を at-most-once 注入する。失敗時は session を止めない。",
   "hooks": {
     "PreCompact": [
       {
@@ -42,6 +42,18 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/request-precompact-handoff.sh",
+            "args": []
+          }
+        ]
+      }
+    ],
+    "PostModelSwitch": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/forget-window-on-model-switch.sh",
             "args": []
           }
         ]

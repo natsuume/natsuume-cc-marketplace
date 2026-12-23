@@ -10,11 +10,10 @@ CONTEXT_CHAR_LIMIT=8000
 
 # 前置き・handoff 本文・残り pending の列挙を連結し、SessionStart hook の出力 JSON を返す。
 # 上限を超える場合は、本文の代わりに handoff ファイルを Read するよう指示する文に置き換える。
-# 引数: $1=前置き文のファイル $2=handoff ファイル $3=残り pending の列挙 (省略可)
+# 引数: $1=前置き文 $2=handoff ファイル $3=残り pending の列挙 (省略可)
 render_handoff_context() {
-  local preamble_file="$1" handoff_file="$2" listing="${3:-}"
-  local preamble body context context_length
-  preamble=$(cat "$preamble_file" 2>/dev/null)
+  local preamble="$1" handoff_file="$2" listing="${3:-}"
+  local body context context_length
   body=$(cat "$handoff_file" 2>/dev/null)
   if [ -z "$preamble" ] || [ -z "$body" ]; then
     return 1

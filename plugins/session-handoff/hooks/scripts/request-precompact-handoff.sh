@@ -26,12 +26,11 @@ INPUT=$(cat)
   IFS= read -r -d '' HOOK_EVENT
   IFS= read -r -d '' RAW_SESSION_ID
   IFS= read -r -d '' AGENT_ID
-  IFS= read -r -d '' CWD
   IFS= read -r -d '' IS_INTERRUPT
   IFS= read -r -d '' WINDOW_SIZE
 } < <(
   printf '%s' "$INPUT" | jq -j '
-    [.hook_event_name, .session_id, .agent_id, .cwd, .is_interrupt,
+    [.hook_event_name, .session_id, .agent_id, .is_interrupt,
       (.context_window | objects | .context_window_size) // ""]
     | map((. // "" | tostring), ([0] | implode))
     | add
@@ -49,8 +48,7 @@ if [[ "$WINDOW_SIZE" =~ ^[0-9]+$ ]]; then
 fi
 
 [ -d "$CYCLE_DIR/request" ] || exit 0
-HANDOFF_DIR=$(resolve_handoff_dir "$CWD") || exit 0
-load_cycle "$HANDOFF_DIR" "$SESSION_ID" || exit 0
+load_cycle "$SESSION_ID" || exit 0
 
 OUTPUT=$(jq -n --arg event "$HOOK_EVENT" --arg path "$CYCLE_HANDOFF_PATH" \
   --rawfile template "$SCRIPT_DIR/../prompts/precompact-handoff-instruction.md" '{

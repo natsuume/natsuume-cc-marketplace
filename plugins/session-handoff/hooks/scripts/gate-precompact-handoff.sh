@@ -66,7 +66,7 @@ USED_TOKENS=$(tail -c "$TRANSCRIPT_TAIL_BYTES" "$TRANSCRIPT_PATH" 2>/dev/null |
 [[ "$WINDOW_SIZE" =~ ^[0-9]+$ && "$USED_TOKENS" =~ ^[0-9]+$ ]] || exit 0
 [ $((WINDOW_SIZE - USED_TOKENS)) -ge "$MIN_REMAINING_TOKENS" ] || exit 0
 
-if ! load_cycle "$HANDOFF_DIR" "$SESSION_ID" ||
+if ! load_cycle "$SESSION_ID" ||
   [ $((NOW - CYCLE_STARTED_AT)) -gt "$CYCLE_MAX_AGE_SECONDS" ]; then
   start_cycle "$HANDOFF_DIR" "$SESSION_ID" "$NOW" || exit 0
 fi

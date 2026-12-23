@@ -46,3 +46,8 @@ file_mtime() {
   [[ "$mtime" =~ ^[0-9]+$ ]] || return 1
   printf '%s\n' "$mtime"
 }
+
+# epoch 秒を「YYYY-MM-DD HH:MM」(ローカル時刻) にする (GNU date / BSD・macOS date)。
+format_epoch() {
+  date -d "@$1" '+%Y-%m-%d %H:%M' 2>/dev/null || date -r "$1" '+%Y-%m-%d %H:%M' 2>/dev/null
+}
