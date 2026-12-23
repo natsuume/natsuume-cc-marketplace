@@ -42,15 +42,16 @@ INPUT=$(cat)
 SESSION_ID=$(sanitize_session_id "$RAW_SESSION_ID")
 set_cycle_dir "$SESSION_ID" && cycle_dir_is_usable || exit 0
 
-load_cycle "$SESSION_ID"
-CYCLE_LOADED=$?
+# handoff を改名してから周期を終える。先に周期を終えると、改名までの間に別の session が起動した
+# とき、その session に handoff が渡るため。
+CONSUMED_PATH=""
+if load_cycle "$SESSION_ID" && is_owned_directory "${CYCLE_HANDOFF_PATH%/*}" && cycle_handoff_is_written; then
+  HANDOFF_DIR=${CYCLE_HANDOFF_PATH%/*}
+  CONSUMED_PATH=$(consumed_path_of "$CYCLE_HANDOFF_PATH")
+  mv "$CYCLE_HANDOFF_PATH" "$CONSUMED_PATH" 2>/dev/null || CONSUMED_PATH=""
+fi
 end_cycle
-HANDOFF_DIR=${CYCLE_HANDOFF_PATH%/*}
-[ "$CYCLE_LOADED" -eq 0 ] && is_owned_directory "$HANDOFF_DIR" && cycle_handoff_is_written || exit 0
-
-# 先に改名し、同じ handoff が別の session の起動時にも注入されることを防ぐ。
-CONSUMED_PATH=$(consumed_path_of "$CYCLE_HANDOFF_PATH")
-mv "$CYCLE_HANDOFF_PATH" "$CONSUMED_PATH" 2>/dev/null || exit 0
+[ -n "$CONSUMED_PATH" ] || exit 0
 
 # 圧縮が handoff の作成から遅れて行われる場合があるため、いつの内容かを前置き文に示す。
 UPDATED_AT=$(format_epoch "$(file_mtime "$CONSUMED_PATH")")

@@ -31,7 +31,8 @@ def content_tokens:
 
 # 応答の後に積まれたエントリが model の入力に加えるトークン数。
 def following_tokens:
-  if .type == "user" then .message.content // "" | content_tokens
+  # usage の無い応答 (API エラーの記録等) は、内容の量で数える。
+  if .type == "user" or .type == "assistant" then .message.content // "" | content_tokens
   elif .type == "attachment" and (.attachment | type) == "object" then
     .attachment
     | if is_record_only_attachment then 0

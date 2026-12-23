@@ -302,6 +302,16 @@ class PrecompactGateTest(PrecompactHandoffTestCase):
                 else:
                     self.assert_blocks()
 
+    def test_response_without_usage_is_counted_by_its_content(self) -> None:
+        used = WINDOW - MIN_REMAINING_TOKENS - 1_000
+        entry = self.assistant_entry(used, response_id="msg_2")
+        entry["message"]["usage"] = {"input_tokens": 0, "output_tokens": 0}
+        self.write_transcript(used, entry)
+        self.assert_blocks()
+        entry["message"]["content"][0]["text"] = "x" * 30_000
+        self.write_transcript(used, entry)
+        self.assert_passes()
+
     def test_image_is_not_counted_by_its_encoded_length(self) -> None:
         image = {
             "type": "image",
@@ -377,6 +387,15 @@ class PrecompactRequestTest(PrecompactHandoffTestCase):
         self.assert_blocks()
         stdout = self.run_tool_hook("PostToolUseFailure", is_interrupt=False)
         self.additional_context(stdout, "PostToolUseFailure")
+
+    def test_expired_request_is_not_delivered(self) -> None:
+        """中断後に再開した session で、期限切れの周期の指示を出さない。"""
+        self.run_tool_hook()
+        self.assert_blocks()
+        self.age_cycle(CYCLE_SECONDS + 60)
+        self.assertEqual("", self.run_tool_hook())
+        self.assert_blocks()
+        self.assertNotEqual("", self.run_tool_hook())
 
     def test_interrupt_and_subagent_keep_the_request(self) -> None:
         self.run_tool_hook()

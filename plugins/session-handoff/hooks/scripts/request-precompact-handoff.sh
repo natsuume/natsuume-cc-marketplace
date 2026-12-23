@@ -49,6 +49,9 @@ fi
 
 [ -d "$CYCLE_DIR/request" ] || exit 0
 load_cycle "$SESSION_ID" || exit 0
+# 中断後に再開した session などで期限切れの周期が残っていたら、指示しない。次に圧縮を止めるときに
+# 新しい周期が始まり、改めて指示する。
+cycle_is_expired "$(date +%s)" && exit 0
 
 OUTPUT=$(jq -n --arg event "$HOOK_EVENT" --arg path "$CYCLE_HANDOFF_PATH" \
   --rawfile template "$SCRIPT_DIR/../prompts/precompact-handoff-instruction.md" '{

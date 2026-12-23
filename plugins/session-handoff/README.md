@@ -59,6 +59,10 @@ handoff の保存先は `<git-dir>/session-handoff/` です。`.git/` 配下は 
 されます。`auto` では classifier が許可するかどうかを決めます。書き込めなかった場合は、3 回延期した
 後に handoff なしで圧縮されます。
 
+auto-compact window を model の上限と同じ大きさ (1M の model で 1M) にすると、圧縮が起動した時点の
+残量は約 33,000 トークンしかなく、handoff を書く前に残量の下限を下回って圧縮されることがあります。
+`/autocompact` で window を上限より小さくすると、この状況を避けられます。
+
 要約を裏で先に作る機能 (`precomputeCompactionEnabled`) が働いたときに PreCompact hook がいつ
 発火するかは、未検証です。
 

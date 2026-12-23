@@ -81,6 +81,11 @@ load_cycle() {
   esac
 }
 
+# 周期の有効期間を過ぎたか。引数: $1=現在時刻 (epoch 秒)
+cycle_is_expired() {
+  [ $(($1 - CYCLE_STARTED_AT)) -gt "$CYCLE_MAX_AGE_SECONDS" ]
+}
+
 save_cycle() {
   write_state_file cycle "$CYCLE_STARTED_AT
 $CYCLE_BLOCK_COUNT"
