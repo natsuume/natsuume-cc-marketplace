@@ -93,14 +93,15 @@
 # 10. `git status --porcelain --untracked-files=all` の出力が空でなければ exit 8 (利用者の
 #     `status.showUntrackedFiles` の設定によらず未追跡のファイルを数える)。git status が
 #     失敗したら exit 1
-# 11. `git merge-base <head> refs/remotes/origin/<baseRefName>` で merge-base を求める。
-#     失敗したら exit 7。11〜14 の `<head>` は、8 で PR の head と照合した commit である
+# 11. `git merge-base <head> <baseRefOid>` で merge-base を求める。remote-tracking ref は、
+#     base branch の実際の履歴と食い違うことがある (force-push の後に fetch していない場合
+#     など) ため、基準にしない。失敗したら exit 7。11〜14 の `<head>` は、8 で PR の head と照合した commit である
 #     (HEAD を名前で解決し直さない)
 # 12. `git diff --quiet --no-ext-diff --no-textconv --ignore-submodules=none <merge-base> <head> --`
 #     が 0 (差分なし) なら exit 9、1 (差分あり) なら続ける。それ以外の終了コードは exit 1。
 #     14 と同じく external diff・textconv を使わず、利用者の設定で submodule の変更を隠さず、
-#     判定と差分のファイルを同じ基準にする。続けて、PR の base commit と <head> の
-#     merge-base から <head> までの変更がテキスト系文書だけ
+#     判定と差分のファイルを同じ基準にする。続けて、merge-base から <head> までの
+#     変更がテキスト系文書だけ
 #     (../hooks/scripts/lib/text-paths.sh の is_text_only_range_in。
 #     merge gate も同じ関数で判定して記録を求めない) なら、agy を起動せず、記録も書かずに、
 #     stdout に `Review skipped: text-only changes` の 1 行を出して exit 0
@@ -518,7 +519,7 @@ write_pending_record() {
 }
 
 # PR の base commit と $1 (head の commit) の merge-base から $1 までの変更がテキスト系文書だけ
-# か。merge gate と判定を揃えるため、review の範囲に使う ref は渡さない。lib は git を直接
+# か。merge gate も同じ 2 つの commit で判定する。lib は git を直接
 # 呼ぶため、subshell の中で git を wrapper の共通形に置き換えてから呼ぶ。
 is_text_only_review_range() {
   (
@@ -811,8 +812,8 @@ fi
 # --- review の範囲 ---
 # HEAD を名前で解決し直さず、PR の head と照合した commit を使う。照合の後に別の操作で HEAD が
 # 動いても、review の範囲と prompt に書く commit が食い違わないようにするため。
-merge_base=$(run_git -C "$repository_root" merge-base "$local_head" "$base_ref" 2> /dev/null) ||
-  fail 7 "HEAD と ${base_ref} の merge-base を求められません"
+merge_base=$(run_git -C "$repository_root" merge-base "$local_head" "$base_commit" 2> /dev/null) ||
+  fail 7 "HEAD と PR の base commit (${base_commit}) の merge-base を求められません"
 diff_status=0
 run_git -C "$repository_root" diff --quiet --no-ext-diff --no-textconv --ignore-submodules=none \
   "$merge_base" "$local_head" -- > /dev/null 2>&1 || diff_status=$?

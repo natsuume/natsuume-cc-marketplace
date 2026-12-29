@@ -316,6 +316,7 @@ class MergeGateTest(HookHarness):
             f"head={self.head}\n",
             f"pr={PR_NUMBER}\nhead=deadbeef\n",
             f"pr={PR_NUMBER}\nhead={self.head}0\n",
+            f"{record_content(self.head)}extra\n",
             "\n",
         ):
             with self.subTest(content=content):
@@ -727,7 +728,12 @@ class AutoMarkTest(HookHarness):
 
     def test_unusable_pending_is_discarded(self) -> None:
         for index, content in enumerate(
-            (record_content(OTHER_SHA), f"head={self.head}\n", "pr=x\nhead=y\n")
+            (
+                record_content(OTHER_SHA),
+                f"head={self.head}\n",
+                "pr=x\nhead=y\n",
+                f"{record_content(self.head)}extra\n",
+            )
         ):
             with self.subTest(content=content):
                 agent_id = f"pending{index}"

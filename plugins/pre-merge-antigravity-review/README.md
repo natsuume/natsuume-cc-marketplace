@@ -57,7 +57,7 @@ pre-merge-cross-review を同時に入れた場合、2 つの gate は独立に�
 | `.claude-pre-merge-antigravity-done-<agent_id>` | auto-mark (SubagentStop) | subagent が終了した印。同じ subagent を再開しても、記録を作り直せないようにする |
 | `.claude-pre-merge-antigravity-handback-<agent_id>` | auto-mark (PostToolUse) | `SubagentHandback` で届いた report の Status の判定 |
 
-正式な記録と仮の記録は、1 行目が `pr=<PR 番号>`、2 行目が `head=<head の commit>` です。昇格するのは次をすべて満たすときだけで、満たさなければ仮の記録を消します。
+正式な記録と仮の記録は、1 行目が `pr=<PR 番号>`、2 行目が `head=<head の commit>` の 2 行だけのファイルです。昇格するのは次をすべて満たすときだけで、満たさなければ仮の記録を消します。
 
 - report に `Status: ` で始まる行がちょうど 1 つあり、値が `pass` か `findings` である
 - review 開始時の HEAD、現在の HEAD、仮の記録の head が一致する
@@ -150,8 +150,8 @@ Recovery direction: <概念的な次の一手>
 3. ローカルの HEAD の commit (`git rev-parse --verify HEAD`) が PR の head の commit と一致することを確かめる
 4. PR の base commit がローカルの `refs/remotes/origin/<base>` に含まれること (`git merge-base --is-ancestor` で ancestor であること) を確かめる。含まれない場合 (ref が無い場合を含む) は `git -c fetch.writeCommitGraph=false -c remote.origin.followRemoteHEAD=never fetch --no-tags --refmap= --no-write-fetch-head --no-prune --recurse-submodules=no --no-auto-maintenance origin +refs/heads/<base>:refs/remotes/origin/<base>` を 1 度だけ実行して判定し直す。option は、tag の自動追従・設定済みの fetch の refmap による他の ref の更新・FETCH_HEAD の書き込み・prune・submodule への再帰・fetch の後の自動メンテナンス・commit-graph の書き込み・remote の HEAD の追従 (git 2.48 以降で `refs/remotes/origin/HEAD` を作る) を止め、書き込むのを取得した object と base の remote-tracking ref だけにするために付ける。fetch が失敗しても、並列に動く他の fetch が ref を更新していて判定が成り立てば続ける
 5. `git status --porcelain --untracked-files=all` の出力が空であること (未コミットの変更と未追跡のファイルが無いこと) を確かめる。利用者の `status.showUntrackedFiles` の設定によらず、未追跡のファイルを数える
-6. `git merge-base <head> refs/remotes/origin/<base>` で merge-base を求め、merge-base から `<head>` までの差分が空でないことを確かめる。`<head>` は、3 で PR の head と照合した commit で、HEAD を名前で解決し直さない
-7. PR の base commit と `<head>` の merge-base から `<head>` までの変更がテキスト系文書だけなら、agy を起動せず、記録も書かずに、stdout に `Review skipped: text-only changes` の 1 行を出して exit 0 で終わる
+6. `git merge-base <head> <base の commit>` で merge-base を求め (`refs/remotes/origin/<base>` は、force-push の後に fetch していない場合など、base branch の実際の履歴と食い違うことがあるため基準にしない)、merge-base から `<head>` までの差分が空でないことを確かめる。`<head>` は、3 で PR の head と照合した commit で、HEAD を名前で解決し直さない
+7. merge-base から `<head>` までの変更がテキスト系文書だけなら、agy を起動せず、記録も書かずに、stdout に `Review skipped: text-only changes` の 1 行を出して exit 0 で終わる
 
 差分は `git diff --no-ext-diff --no-textconv --no-color --ignore-submodules=none --src-prefix=a/ --dst-prefix=b/ <merge-base> <head> --` で作るため、利用者の external diff・textconv・色・submodule の変更を隠す設定・path の接頭辞の設定は差分のファイルに反映されません (6 の空の差分の判定も、同じ external diff・textconv・submodule の扱いで行います)。実行前の状態を記録した後に、HEAD の commit が照合した commit のままで、working tree が clean のままであることを確かめ直し、変わっていれば agy を起動せずに終わります (exit 7 または exit 8)。差分の大きさの上限は設けません。
 

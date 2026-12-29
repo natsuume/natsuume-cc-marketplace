@@ -1800,6 +1800,12 @@ class WrapperTextOnlyChangesTest(WrapperHarness):
         self.git("add", "guide.md")
         self.git("commit", "--quiet", "-m", "docs 2")
         self.assert_succeeded(self.run_wrapper(), "Status: pass")
+        self.assertEqual(
+            {DIFF_FILE_NAME: self.expected_diff(self.base_commit)},
+            self.recorded_cwd_files(),
+            "agy に渡す差分は、PR の base commit からのコードの変更を含む",
+        )
+        self.assertIn(b"base.txt", self.recorded_cwd_files()[DIFF_FILE_NAME])
 
     def test_code_beside_documents_is_reviewed(self) -> None:
         (self.repo / "base.txt").write_text("changed\n", encoding="utf-8")
@@ -2050,7 +2056,7 @@ class WrapperScriptStaticTest(unittest.TestCase):
             "refs/remotes/origin/<baseRefName>",
             "git rev-parse --verify -q",
             "git status --porcelain",
-            "git merge-base <head> refs/remotes/origin/<baseRefName>",
+            "git merge-base <head> <baseRefOid>",
             "git diff --quiet --no-ext-diff --no-textconv --ignore-submodules=none <merge-base> <head> --",
             "diff " + " ".join(DIFF_OPTIONS) + " <merge-base> <head> --",
             "--mode plan --output-format json",

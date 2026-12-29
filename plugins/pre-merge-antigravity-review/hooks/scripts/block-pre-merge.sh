@@ -232,7 +232,8 @@ fi
 RECORD_PR=$(sed -n '1p' "$FINAL_RECORD" 2> /dev/null)
 RECORD_HEAD=$(sed -n '2p' "$FINAL_RECORD" 2> /dev/null)
 if ! printf '%s' "$RECORD_PR" | grep -qE '^pr=[0-9]+$' \
-  || ! printf '%s' "$RECORD_HEAD" | grep -qE '^head=[0-9a-f]{40}$'; then
+  || ! printf '%s' "$RECORD_HEAD" | grep -qE '^head=[0-9a-f]{40}$' \
+  || [ -n "$(sed -n '3,$p' "$FINAL_RECORD" 2> /dev/null)" ]; then
   deny_for_review "Antigravity review のローカルの記録 (\`${FINAL_RECORD}\`) の形式が不正です。取り除いてから review をやり直してください。"
 fi
 RECORD_PR="${RECORD_PR#pr=}"

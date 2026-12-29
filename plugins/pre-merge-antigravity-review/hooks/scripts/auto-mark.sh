@@ -175,6 +175,7 @@ pending_matches_head() {
   head_line=$(sed -n '2p' "$PENDING_RECORD" 2> /dev/null)
   [[ "$pr_line" =~ $RECORD_PR_PATTERN ]] || return 1
   [[ "$head_line" =~ $RECORD_HEAD_PATTERN ]] || return 1
+  [ -z "$(sed -n '3,$p' "$PENDING_RECORD" 2> /dev/null)" ] || return 1
   [ "${head_line#head=}" = "$1" ]
 }
 

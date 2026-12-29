@@ -16,7 +16,7 @@ current branch の PR の merge-base..head 差分に対して、agent body の�
 
 wrapper は review を終えると、PR 番号と head の commit を仮の記録として git-dir 直下に書く。この subagent が `Status: pass` か `Status: findings` の report を返すと、plugin の hook が仮の記録を正式な記録に昇格し、merge gate がそれを照合する。記録を自分で書いたり編集したりしない。
 
-review の範囲は wrapper が決める。wrapper は gh で current branch の PR を解決し、PR の base branch の remote-tracking ref (`refs/remotes/origin/<base>`) と HEAD の merge-base から HEAD までの差分をファイルに書いて agy に読ませる。
+review の範囲は wrapper が決める。wrapper は gh で current branch の PR を解決し、PR の base commit と HEAD の merge-base から HEAD までの差分をファイルに書いて agy に読ませる。
 
 read-only は wrapper が守る。wrapper は agy を git の work tree の外のディレクトリで起動してリポジトリの `.agents/` (hook・MCP・rules・skills) を読み込ませず、書き込み・shell・MCP・URL の取得と `$HOME` の下の認証情報の置き場所の読み取りを権限設定で拒否し、実行前後の `.git` の設定・hook・info、HEAD の branch とその commit、working tree の状態と内容を比べる。agy の読み取りは認証情報の置き場所を除くローカルのどのファイルにも及び、global の `~/.gemini/config` の設定も反映されるため、この runner は wrapper の結果を正規化して返すだけで、それ以上の保証を主張しない。
 
@@ -153,7 +153,7 @@ Recovery direction: <概念的な次の一手>
 | 4 | agy-failed | agy のログイン状態、`ANTIGRAVITY_REVIEW_MODEL` の model 名、利用枠、agy が権限設定を受け付けるかを確認する |
 | 5 | workspace-modified | review の前後で、`.git` の設定・hook・info、HEAD の branch とその commit、または working tree の状態や内容が変わった。変更の主体 (agy、親 session、ユーザー) は区別できないため、親が `git status`・`git diff`・`git log` と `.git` の設定・hook で変更内容を確認する |
 | 6 | incomplete-response | agy の応答が途中で終わったか、拒否された操作があった。もう一度 review を起動するかは親が判断する |
-| 7 | pr-resolution | cwd が git の work tree の中にあること、current branch に PR があること、gh が認証済みであること、HEAD が branch を指していることを確認する。ローカルの HEAD が PR の head と違う場合は、未 push の commit を push するか、remote の branch の先行分を pull して一致させてから起動し直す。wrapper による base branch の fetch が失敗した場合は remote の設定とネットワークを、fetch の後も PR の base commit が remote-tracking ref に含まれない場合は remote の設定と base branch の状態 (force-push など) を確認する。merge-base を求められない場合は、HEAD と base branch に共通の祖先があるか (shallow clone で履歴が足りないなど) を確認する |
+| 7 | pr-resolution | cwd が git の work tree の中にあること、current branch に PR があること、gh が認証済みであること、HEAD が branch を指していることを確認する。ローカルの HEAD が PR の head と違う場合は、未 push の commit を push するか、remote の branch の先行分を pull して一致させてから起動し直す。wrapper による base branch の fetch が失敗した場合は remote の設定とネットワークを、fetch の後も PR の base commit が remote-tracking ref に含まれない場合は remote の設定と base branch の状態 (force-push など) を確認する。merge-base を求められない場合は、HEAD と PR の base commit に共通の祖先があるか (shallow clone で履歴が足りないなど) を確認する |
 | 8 | dirty-worktree | working tree に未コミットの変更か未追跡のファイルがある。それらの扱い (commit や退避) を親が決め、working tree をきれいにしてから起動し直す |
 | 9 | empty-diff | merge-base から HEAD までの差分が空で、review する変更が無い。HEAD が PR の変更を含む commit を指しているかを確認する |
 | 上記以外の非 0 | other | HOME の値、一時ディレクトリの作成 (git の work tree の外に作れない場合を含む)、差分のファイルの書き出し、実行前の記録、git-dir 直下の review の記録の削除と書き込みなど、wrapper 内部の失敗。環境 (HOME、TMPDIR と /tmp の場所・空き・権限、git-dir の権限、git の版) を確認する |
