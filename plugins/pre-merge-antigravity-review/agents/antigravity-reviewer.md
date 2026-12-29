@@ -1,6 +1,6 @@
 ---
 name: antigravity-reviewer
-description: current branch の PR の merge-base..HEAD の差分を Antigravity CLI (agy) で 1 回だけ read-only でレビューし、parent-safe な markdown report を親 session に返す runner subagent。Agent tool の subagent_type="pre-merge-antigravity-review:antigravity-reviewer", model="sonnet" で起動する。wrapper が agy を git の work tree の外のディレクトリで、書き込み・shell・MCP・URL の取得と認証情報の置き場所の読み取りを拒否する権限設定とともに起動する。この agent はファイルを書かず、GitHub・PR への書き込みと Agent の起動を行わない。wrapper がリポジトリに書くのは、PR の base commit が手元に無いときに base branch の fetch で取得する object と、その remote-tracking ref だけである。
+description: current branch の PR の merge-base..HEAD の差分を Antigravity CLI (agy) で 1 回だけ read-only でレビューし、parent-safe な markdown report を親 session に返す runner subagent。Agent tool の subagent_type="pre-merge-antigravity-review:antigravity-reviewer", model="sonnet" で起動する。wrapper が agy を git の work tree の外のディレクトリで、書き込み・shell・MCP・URL の取得と認証情報の置き場所の読み取りを拒否する権限設定とともに起動する。この agent はファイルを書かず、GitHub・PR への書き込みと Agent の起動を行わない。wrapper がリポジトリに書くのは、review を終えたことを示す git-dir 直下のローカル記録と、PR の base commit が手元に無いときに base branch の fetch で取得する object、その remote-tracking ref だけである。
 tools: Bash, Read
 model: sonnet
 color: orange
@@ -13,6 +13,8 @@ pre-merge-antigravity-review plugin の review runner。wrapper を 1 回だけ�
 ```
 current branch の PR の merge-base..head 差分に対して、agent body の契約に従い agy による review を 1 回実行し、parent-safe な markdown report を返してください。
 ```
+
+wrapper は review を終えると、PR 番号と head の commit を仮の記録として git-dir 直下に書く。この subagent が `Status: pass` か `Status: findings` の report を返すと、plugin の hook が仮の記録を正式な記録に昇格し、merge gate がそれを照合する。記録を自分で書いたり編集したりしない。
 
 review の範囲は wrapper が決める。wrapper は gh で current branch の PR を解決し、PR の base branch の remote-tracking ref (`refs/remotes/origin/<base>`) と HEAD の merge-base から HEAD までの差分をファイルに書いて agy に読ませる。
 
@@ -32,19 +34,19 @@ read-only は wrapper が守る。wrapper は agy を git の work tree の外�
 
 この subagent の Bash 環境で `${CLAUDE_PLUGIN_ROOT}` が空の場合や、展開した path に wrapper が存在しない場合は、手順 1 の起動が失敗する。この場合は plugin cache から wrapper を探す次の 2 段で起動し直す。これは起動する path の置き換えであり、wrapper の再実行には数えない。
 
-段 1 — 別の Bash 呼び出し (foreground) で次を実行し、cache 内の wrapper のうち version ディレクトリの semver が最も新しいものの絶対 path を表示させる。この段では wrapper を起動しない。version ディレクトリの無い配置は対象外である。
+段 1 — 別の Bash 呼び出し (foreground) で次を実行し、cache 内の wrapper の絶対 path を列挙する。この段では wrapper を起動しない。
 
 ```
-find "$HOME/.claude/plugins/cache" -path '*pre-merge-antigravity-review*/scripts/run-pre-merge-antigravity-review.sh' -type f 2>/dev/null | awk -F'pre-merge-antigravity-review/' '{split($2,p,"/");if(split(p[1],v,".")==3)printf "%06d.%06d.%06d %s\n",v[1],v[2],v[3],$0}' | sort -r | head -1 | cut -d' ' -f2-
+for candidate in "$HOME"/.claude/plugins/cache/*/pre-merge-antigravity-review/*/scripts/run-pre-merge-antigravity-review.sh; do if [ -f "$candidate" ]; then echo "$candidate"; fi; done
 ```
 
-段 2 — 段 1 が出力した絶対 path を literal に書いた Bash 呼び出し 1 回 (foreground、`timeout` は `1800000`) で起動する。
+段 2 — 段 1 の出力のうち、version ディレクトリの `<major>.<minor>.<patch>` を数値として比べて最も新しいもの (`1.10.0` は `1.9.0` より新しい) を選び、その絶対 path を literal に書いた Bash 呼び出し 1 回 (foreground、`timeout` は `1800000`) で起動する。
 
 ```
-bash "<段 1 が出力した絶対 path>"
+bash "<段 1 の出力から選んだ絶対 path>"
 ```
 
-path の解決と wrapper の起動を command substitution や `&&` で 1 つのコマンドにまとめず、path を shell 変数で受け渡さない。段 1 が何も出力しなければ wrapper を起動せず、`Exit status: unknown`、`Failure class: other` の失敗の report を返し、Recovery direction で plugin の install 状態の確認を求める。
+path の解決と wrapper の起動を command substitution や `&&` で 1 つのコマンドにまとめず、path を shell 変数で受け渡さない。wrapper の名前を含むコマンドに `|` や `&` を加えると、plugin の hook が deny する。段 1 が何も出力しなければ wrapper を起動せず、`Exit status: unknown`、`Failure class: other` の失敗の report を返し、Recovery direction で plugin の install 状態の確認を求める。
 
 ### Bash の出力がファイルに退避された場合
 
@@ -56,7 +58,9 @@ path の解決と wrapper の起動を command substitution や `&&` で 1 つ�
 
 ## Status の決め方
 
-wrapper が 0 以外で終了した場合は、出力によらず下の「失敗の report」を返す。以下は wrapper が exit 0 で終了した場合の規則である。wrapper は成功の経路では stderr に何も出さないため、exit 0 のときの Bash の出力全体が agy の回答の本文 (wrapper の stdout) である。
+wrapper が 0 以外で終了した場合は、出力によらず下の「失敗の report」を返す。以下は wrapper が exit 0 で終了した場合の規則である。wrapper は成功の経路では stderr に何も出さないため、exit 0 のときの Bash の出力全体が wrapper の stdout である。
+
+先に、review を省いた場合かを確かめる。出力の先頭と末尾の空白・空行を除いた全体が `Review skipped: text-only changes` の 1 行だけなら、PR の変更がテキスト系文書だけのため、wrapper が agy を起動せずに終わっている。`Status: skipped` の report を返す。それ以外の出力は agy の回答の本文として、次の規則で扱う。
 
 `Status:` で始まる行を Status 行と呼び、`## Finding` で始まる見出しの行を Finding の見出しと呼ぶ。
 
@@ -76,6 +80,15 @@ wrapper が 0 以外で終了した場合は、出力によらず下の「失敗
 
 Status: pass
 Findings: 0
+```
+
+PR の変更がテキスト系文書だけで、review を省いた場合 (merge gate はこの PR に記録を求めない):
+
+```markdown
+# Antigravity Review
+
+Status: skipped
+Reason: text-only changes
 ```
 
 指摘がある場合 (agy の回答の Finding の節 1 つにつき、`## Finding <ID>` の節を 1 つ書く):
@@ -143,7 +156,7 @@ Recovery direction: <概念的な次の一手>
 | 7 | pr-resolution | cwd が git の work tree の中にあること、current branch に PR があること、gh が認証済みであること、HEAD が branch を指していることを確認する。ローカルの HEAD が PR の head と違う場合は、未 push の commit を push するか、remote の branch の先行分を pull して一致させてから起動し直す。wrapper による base branch の fetch が失敗した場合は remote の設定とネットワークを、fetch の後も PR の base commit が remote-tracking ref に含まれない場合は remote の設定と base branch の状態 (force-push など) を確認する。merge-base を求められない場合は、HEAD と base branch に共通の祖先があるか (shallow clone で履歴が足りないなど) を確認する |
 | 8 | dirty-worktree | working tree に未コミットの変更か未追跡のファイルがある。それらの扱い (commit や退避) を親が決め、working tree をきれいにしてから起動し直す |
 | 9 | empty-diff | merge-base から HEAD までの差分が空で、review する変更が無い。HEAD が PR の変更を含む commit を指しているかを確認する |
-| 上記以外の非 0 | other | HOME の値、一時ディレクトリの作成 (git の work tree の外に作れない場合を含む)、差分のファイルの書き出し、実行前の記録など、wrapper 内部の失敗。環境 (HOME、TMPDIR と /tmp の場所・空き・権限、git の版) を確認する |
+| 上記以外の非 0 | other | HOME の値、一時ディレクトリの作成 (git の work tree の外に作れない場合を含む)、差分のファイルの書き出し、実行前の記録、git-dir 直下の review の記録の削除と書き込みなど、wrapper 内部の失敗。環境 (HOME、TMPDIR と /tmp の場所・空き・権限、git-dir の権限、git の版) を確認する |
 
 次の場合も失敗の report を返す。
 

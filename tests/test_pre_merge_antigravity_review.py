@@ -268,7 +268,8 @@ TOOL_COMMANDS = (
 # を記録してから本物の git を実行する shim。FAKE_GIT_TRIGGER_ARG の引数を含む呼び出しでは、
 # 本物の git の後に、FAKE_GIT_COMMIT_AFTER の repo で空の commit を作り、FAKE_GIT_CREATE_AFTER
 # のファイルを作る (HEAD の照合から実行前の記録までの間に、別の操作で HEAD や working tree が
-# 変わった状態を作るため)。
+# 変わった状態を作るため)。FAKE_GIT_UPDATE_REF_AFTER の `<ref> <commit>` があれば cwd の repo の
+# ref を更新する (並列に動く他の fetch が、同じ ref を先に更新した状態を作るため)。
 GIT_SHIM_TEMPLATE = r"""#!/bin/bash
 if [ -n "${FAKE_GIT_LOG:-}" ]; then
   {
@@ -290,6 +291,9 @@ if [ -n "${FAKE_GIT_TRIGGER_ARG:-}" ]; then
       fi
       if [ -n "${FAKE_GIT_CREATE_AFTER:-}" ]; then
         printf 'created by another operation\n' > "$FAKE_GIT_CREATE_AFTER"
+      fi
+      if [ -n "${FAKE_GIT_UPDATE_REF_AFTER:-}" ]; then
+        "__REAL_GIT__" update-ref $FAKE_GIT_UPDATE_REF_AFTER
       fi
       exit "$status"
     fi
@@ -1425,6 +1429,22 @@ class WrapperBaseFetchTest(WrapperHarness):
         self.assert_failed(result, 7, agy_invoked=False, gh_invoked=True)
         self.assertEqual(1, len(self.recorded_fetch_calls(self.git_log)))
         self.assert_wrapper_tmpdir_is_empty()
+
+    def test_failed_fetch_is_enough_when_another_fetch_updated_the_ref(self) -> None:
+        # origin が無いため fetch は失敗するが、その間に別の fetch が ref を更新している。
+        self.git("update-ref", "-d", "refs/remotes/origin/master")
+        git_log = self.base / "git-calls.log"
+        result = self.run_wrapper(
+            extra_env={
+                "FAKE_GIT_LOG": str(git_log),
+                "FAKE_GIT_TRIGGER_ARG": "fetch",
+                "FAKE_GIT_UPDATE_REF_AFTER": (
+                    f"refs/remotes/origin/master {self.base_commit}"
+                ),
+            }
+        )
+        self.assert_succeeded(result, "Status: pass")
+        self.assertEqual(1, len(self.recorded_fetch_calls(git_log)))
 
     def test_fetch_failure(self) -> None:
         cases = {

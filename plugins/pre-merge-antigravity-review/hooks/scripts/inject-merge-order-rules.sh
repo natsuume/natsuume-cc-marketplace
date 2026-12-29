@@ -13,4 +13,26 @@
 #
 # Linux (WSL2 含む) と macOS の両方で動く POSIX sh で書く。
 
+if ! command -v jq > /dev/null 2>&1; then
+  exit 0
+fi
+
+PROMPTS_DIR=$(cd "$(dirname "$0")/../prompts" 2> /dev/null && pwd)
+if [ -z "$PROMPTS_DIR" ]; then
+  exit 0
+fi
+
+CONTEXT=$(cat "$PROMPTS_DIR/merge-order-rules.md" 2> /dev/null) || exit 0
+if [ -z "$CONTEXT" ]; then
+  exit 0
+fi
+
+# 途中で失敗した jq の出力を流さないよう、変数に受けて成功したときだけ出す。
+OUTPUT=$(jq -n --arg context "$CONTEXT" '{
+  hookSpecificOutput: {
+    hookEventName: "SessionStart",
+    additionalContext: $context
+  }
+}') || exit 0
+printf '%s\n' "$OUTPUT"
 exit 0
