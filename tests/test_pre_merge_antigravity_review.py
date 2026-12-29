@@ -1788,6 +1788,12 @@ class WrapperResultFileTest(WrapperHarness):
         super().setUp()
         self.result_file = self.repo / ".git" / RESULT_FILE
 
+    def assert_failure_recorded(
+        self, exit_code: int, result: subprocess.CompletedProcess[str]
+    ) -> None:
+        reason = result.stderr.split("] ", 1)[1]
+        self.assertEqual(f"exit={exit_code}\n{reason}", read_text(self.result_file))
+
     def test_success_writes_the_exit_code_and_the_response(self) -> None:
         self.result_file.write_text("exit=4\n", encoding="utf-8")
         response = "Status: findings\n\n## Finding 1\n\n- Severity: P2"
@@ -1795,15 +1801,16 @@ class WrapperResultFileTest(WrapperHarness):
         self.assert_succeeded(result, response)
         self.assertEqual(f"exit=0\n{result.stdout}", read_text(self.result_file))
 
-    def test_failure_writes_only_the_exit_code(self) -> None:
+    def test_failure_writes_the_exit_code_and_the_reason(self) -> None:
         result = self.run_wrapper(agy_exit=3)
         self.assert_failed(result, 4, agy_invoked=True)
-        self.assertEqual("exit=4\n", read_text(self.result_file))
+        self.assert_failure_recorded(4, result)
 
     def test_failure_before_agy_writes_the_exit_code(self) -> None:
         self.result_file.write_text("exit=0\nStatus: pass\n", encoding="utf-8")
-        self.assert_failed(self.run_wrapper(gh_exit=1), 7, agy_invoked=False)
-        self.assertEqual("exit=7\n", read_text(self.result_file))
+        result = self.run_wrapper(gh_exit=1)
+        self.assert_failed(result, 7, agy_invoked=False)
+        self.assert_failure_recorded(7, result)
 
     def test_result_has_no_exit_code_while_agy_is_running(self) -> None:
         self.result_file.write_text("exit=0\nStatus: pass\n", encoding="utf-8")
@@ -1818,7 +1825,7 @@ class WrapperResultFileTest(WrapperHarness):
         self.assertRegex(read_text(observed), r"\Arunning=[0-9-]+\n\Z")
 
     def test_superseded_run_writes_neither_result_nor_record(self) -> None:
-        for newer in ("running=other-run\n", "exit=0\nStatus: pass\n"):
+        for newer in ("running=other-run\n", "exit=0\nStatus: pass\n", ""):
             with self.subTest(newer=newer):
                 (self.records / "invocations").unlink(missing_ok=True)
                 result = self.run_wrapper(

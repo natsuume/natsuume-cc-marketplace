@@ -752,7 +752,8 @@ class AutoMarkTest(HookHarness):
         self.assertFalse(self.record(FINAL_RECORD).exists())
         self.assertFalse(pending.is_symlink())
 
-    def test_stop_removes_the_result_file(self) -> None:
+    def test_stop_keeps_the_result_file(self) -> None:
+        # 前の subagent の終了が、起動し直した review の結果を、読まれる前に消さないようにする。
         result_file = self.record(RESULT_FILE)
         for index, report in enumerate((PASS_REPORT, FAILED_REPORT)):
             with self.subTest(report=report):
@@ -760,16 +761,9 @@ class AutoMarkTest(HookHarness):
                 self.start(agent_id=agent_id)
                 self.write_pending()
                 result_file.write_text("exit=0\nStatus: pass\n", encoding="utf-8")
-                self.stop(report, agent_id=agent_id, stop_hook_active=True)
-                self.assertTrue(result_file.exists(), "途中の stop では消さない")
-                self.stop(report, agent_id=agent_id)
-                self.assertFalse(result_file.exists())
-        # 再開した subagent の終了では、起動し直した review の結果を消さない。
-        result_file.write_text("exit=0\nStatus: pass\n", encoding="utf-8")
-        for agent_id in ("result0", "unknown"):
-            with self.subTest(agent_id=agent_id):
-                self.stop(PASS_REPORT, agent_id=agent_id)
-                self.assertTrue(result_file.exists())
+                for _ in range(2):
+                    self.stop(report, agent_id=agent_id)
+                    self.assertTrue(result_file.exists())
 
     def test_intermediate_stop_consumes_nothing(self) -> None:
         self.start()

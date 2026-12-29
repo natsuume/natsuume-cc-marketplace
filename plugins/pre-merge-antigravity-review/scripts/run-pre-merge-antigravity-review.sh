@@ -241,6 +241,7 @@
 #
 # git-dir 直下の `.claude-pre-merge-antigravity-result` に、終了するときに結果を書く。1 行目が
 # `exit=<終了コード>` で、終了コードが 0 なら 2 行目以降に stdout に出したものと同じ内容が続く。
+# 0 以外なら、2 行目に stderr に出した失敗の理由を書く (signal で終わった場合は理由が無い)。
 #
 # Claude Code は、background subagent の foreground の Bash を、timeout の前でも 3 分で background
 # へ移すことがある。その場合も runner が終了を知って結果を読めるようにするためのファイルである。
@@ -248,9 +249,9 @@
 # - 前回のファイルは起動時に消し、実行中は `running=<実行の識別子>` の 1 行だけのファイルを置く
 # - どちらの内容も、同じディレクトリの一時ファイルから rename して置く。`exit=` の行があれば
 #   内容は書き終わっている
-# - 終了時に別の実行の `running=` か `exit=` があれば、後から review が起動されているため、
-#   結果も仮の記録も書かない (仮の記録を書く前なら exit 1)。ファイルが無い場合は書く。後の
-#   review が先に終わって消した場合に残る仮の記録は昇格せず、次の起動時に消える
+# - 終了時に自分の `running=` の行が残っていなければ、後から review が起動されているため、
+#   結果も仮の記録も書かない (仮の記録を書く前なら exit 1)
+# - 終了後のファイルは、次の review の起動時まで残る
 # - git-dir を求める前 (処理の 5 より前) に失敗した場合は書かない
 # - SIGKILL などで EXIT trap が動かずに終わった場合は、`running=` の行が残る
 # - 結果の書き込みに失敗しても終了コードは変えない
@@ -288,6 +289,7 @@ object_directory=""
 pending_record=""
 result_file=""
 result_file_temporary=""
+failure_reason=""
 run_marker="running=$$-$(date +%s)-$RANDOM"
 review_skipped=0
 pending_record_temporary=""
@@ -297,11 +299,15 @@ log() {
 }
 
 fail() {
+  failure_reason=$2
   log "$2"
   exit "$1"
 }
 
 remove_temporary_files() {
+  if [ -n "$result_file_temporary" ]; then
+    rm -f "$result_file_temporary"
+  fi
   if [ -n "$pending_record_temporary" ]; then
     rm -f "$pending_record_temporary"
   fi
@@ -313,9 +319,10 @@ remove_temporary_files() {
   fi
 }
 
-# この実行の後に、別の review が起動されているか。結果のファイルが無い場合は偽にする。
+# 結果のファイルに、この実行の印が残っていないか。後から起動された review は、この印を消して
+# 自分の印を置く。
 is_superseded() {
-  [ -e "$result_file" ] && [ "$(sed -n '1p' "$result_file" 2> /dev/null)" != "$run_marker" ]
+  [ "$(sed -n '1p' "$result_file" 2> /dev/null)" != "$run_marker" ]
 }
 
 # この実行の印を結果のファイルに書く。
@@ -326,11 +333,14 @@ mark_running() {
   result_file_temporary=""
 }
 
-# 終了コードと、stdout に出した本文を結果のファイルに書く。書けなくても終了コードは変えない。
+# 終了コードと、stdout に出した本文か失敗の理由を結果のファイルに書く。書けなくても終了コードは変えない。
 # $1: 終了コード
 write_result() {
   [ -n "$result_file" ] || return 0
   ! is_superseded || return 0
+  if [ -n "$result_file_temporary" ]; then
+    rm -f "$result_file_temporary"
+  fi
   result_file_temporary=$(mktemp "$result_file.XXXXXX" 2> /dev/null) || return 0
   if {
     printf 'exit=%s\n' "$1"
@@ -340,6 +350,8 @@ write_result() {
       else
         cat "$state_directory/response"
       fi
+    elif [ -n "$failure_reason" ]; then
+      printf '%s\n' "$failure_reason"
     fi
   } > "$result_file_temporary" 2> /dev/null; then
     mv -f "$result_file_temporary" "$result_file" 2> /dev/null
@@ -980,7 +992,7 @@ if ! jq -r -s '.[0].response' "$state_directory/agy-stdout" > "$state_directory/
   fail 1 "agy の応答から本文を取り出せません"
 fi
 if is_superseded; then
-  fail 1 "この review の実行中に、同じ work tree で別の review が起動されました。結果と記録は書きません"
+  fail 1 "この review の実行中に、同じ work tree で別の review が起動されたか、実行中の印が消されました。結果と記録は書きません"
 fi
 # 0 以外で終わるときは stdout に何も出さないため、記録を書けてから本文を出す。
 write_pending_record ||

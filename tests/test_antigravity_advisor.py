@@ -525,15 +525,13 @@ class WrapperHarness(unittest.TestCase):
         result: subprocess.CompletedProcess[str],
         expected_exit: int,
         *,
-        agy_invoked: bool | None,
+        agy_invoked: bool,
     ) -> None:
         self.assertEqual(expected_exit, result.returncode, result.stderr)
         self.assertEqual("", result.stdout, "失敗時は stdout に何も出さない")
         self.assertRegex(
             result.stderr, JAPANESE_CHARACTER, "失敗の理由を stderr に日本語で出す"
         )
-        if agy_invoked is None:
-            return
         self.assertEqual(
             1 if agy_invoked else 0,
             self.agy_invocation_count(),
@@ -897,6 +895,7 @@ class WrapperRequiredCommandTest(WrapperHarness):
     def test_missing_agy_and_missing_jq_are_reported_differently(self) -> None:
         missing_agy = self.run_wrapper(with_agy=False)
         self.assertEqual(3, missing_agy.returncode, missing_agy.stderr)
+        Path(f"{self.request}.result").unlink()
         missing_jq = self.run_wrapper(with_jq=False)
         self.assertEqual(3, missing_jq.returncode, missing_jq.stderr)
         self.assertNotEqual(missing_agy.stderr, missing_jq.stderr)
@@ -910,7 +909,6 @@ class WrapperResultFileTest(WrapperHarness):
         self.result_file = Path(f"{self.request}.result")
 
     def test_success_writes_the_exit_code_and_the_advice(self) -> None:
-        self.result_file.write_text("exit=4\n", encoding="utf-8")
         result = self.run_wrapper(agy_stdout=success_payload("助言の 1 行目\n\n2 行目"))
         self.assert_succeeded(result, "助言の 1 行目\n\n2 行目")
         self.assertEqual(f"exit=0\n{result.stdout}", read_text(self.result_file))
@@ -920,18 +918,31 @@ class WrapperResultFileTest(WrapperHarness):
             "一時ファイルを残さない",
         )
 
-    def test_failure_writes_only_the_exit_code(self) -> None:
-        self.assert_failed(self.run_wrapper(agy_exit=3), 4, agy_invoked=True)
-        self.assertEqual("exit=4\n", read_text(self.result_file))
-        self.assert_failed(
-            self.run_wrapper(agy_stdout=success_payload("")), 6, agy_invoked=None
-        )
-        self.assertEqual("exit=6\n", read_text(self.result_file))
+    def test_failure_writes_the_exit_code_and_the_reason(self) -> None:
+        cases = ((4, {"agy_exit": 3}), (6, {"agy_stdout": success_payload("")}))
+        for exit_code, options in cases:
+            with self.subTest(exit_code=exit_code):
+                self.result_file.unlink(missing_ok=True)
+                result = self.run_wrapper(**options)
+                self.assertEqual(exit_code, result.returncode, result.stderr)
+                reason = result.stderr.split("] ", 1)[1]
+                self.assertEqual(
+                    f"exit={exit_code}\n{reason}", read_text(self.result_file)
+                )
 
     def test_invalid_request_writes_nothing(self) -> None:
         missing = self.request.parent / "missing.md"
         self.assert_failed(self.run_wrapper([str(missing)]), 2, agy_invoked=False)
         self.assertFalse(Path(f"{missing}.result").exists())
+
+    def test_existing_file_is_neither_removed_nor_overwritten(self) -> None:
+        self.result_file.write_text("利用者のファイル\n", encoding="utf-8")
+        self.assert_failed(self.run_wrapper(), 2, agy_invoked=False)
+        self.assertEqual("利用者のファイル\n", read_text(self.result_file))
+        self.result_file.unlink()
+        self.result_file.symlink_to(self.request.parent / "missing")
+        self.assert_failed(self.run_wrapper(), 2, agy_invoked=False)
+        self.assertTrue(self.result_file.is_symlink())
 
 
 class WrapperAgyFailureTest(WrapperHarness):

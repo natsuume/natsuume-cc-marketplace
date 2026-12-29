@@ -15,6 +15,7 @@
 # - ちょうど 1 つ。相談 request を書いたファイルのパス
 # - 引数のパスそのものが symlink でなく、存在する通常ファイルで、空 (0 byte) でないこと。
 #   親ディレクトリの経路に含まれる symlink (macOS の /var -> /private/var 等) は問わない
+# - パスに `.result` を付けたファイルがまだ無いこと (「結果のファイル」を参照)
 # - 違反は exit 2
 #
 # ## 環境変数
@@ -136,11 +137,13 @@
 #
 # request のファイルの path に `.result` を付けた path に、終了するときに結果を書く。1 行目が
 # `exit=<終了コード>` で、終了コードが 0 なら 2 行目以降に stdout に出したものと同じ内容が続く。
+# 0 以外なら、2 行目に stderr に出した失敗の理由を書く (signal で終わった場合は理由が無い)。
 #
 # Claude Code は、background subagent の foreground の Bash を、timeout の前でも 3 分で background
 # へ移すことがある。その場合も runner が終了を知って結果を読めるようにするためのファイルである。
 #
-# - 前回のファイルは起動時に消す
+# - 起動時に同じ名前のファイルがあれば、消さずに exit 2 で終わる。実行中に作られた場合も上書き
+#   しない
 # - 同じディレクトリの一時ファイルから rename して置く。ファイルがあれば内容は書き終わっている
 # - 引数の検査で失敗した場合と、SIGKILL などで EXIT trap が動かずに終わった場合は書かない
 # - 結果の書き込みに失敗しても終了コードは変えない
@@ -173,12 +176,14 @@ git_common_directory=""
 object_directory=""
 result_file=""
 result_file_temporary=""
+failure_reason=""
 
 log() {
   printf '%s %s\n' "$LOG_PREFIX" "$1" >&2
 }
 
 fail() {
+  failure_reason=$2
   log "$2"
   exit "$1"
 }
@@ -192,7 +197,7 @@ remove_temporary_directories() {
   fi
 }
 
-# 終了コードと、stdout に出した本文を結果のファイルに書く。書けなくても終了コードは変えない。
+# 終了コードと、stdout に出した本文か失敗の理由を結果のファイルに書く。書けなくても終了コードは変えない。
 # $1: 終了コード
 write_result() {
   [ -n "$result_file" ] || return 0
@@ -201,9 +206,11 @@ write_result() {
     printf 'exit=%s\n' "$1"
     if [ "$1" -eq 0 ]; then
       cat "$state_directory/response"
+    elif [ -n "$failure_reason" ]; then
+      printf '%s\n' "$failure_reason"
     fi
   } > "$result_file_temporary" 2> /dev/null; then
-    mv -f "$result_file_temporary" "$result_file" 2> /dev/null
+    mv -n "$result_file_temporary" "$result_file" 2> /dev/null
   fi
   rm -f "$result_file_temporary"
 }
@@ -541,9 +548,9 @@ if [ ! -s "$request_file" ]; then
   fail 2 "相談 request のファイルが空です: $request_file"
 fi
 
-# --- 前回の結果 ---
-if ! rm -f "$request_file.result" 2> /dev/null; then
-  fail 1 "前回の結果のファイルを削除できません: $request_file.result"
+# --- 結果のファイル ---
+if [ -e "$request_file.result" ] || [ -L "$request_file.result" ]; then
+  fail 2 "結果のファイルと同じ名前のファイルが既にあります: $request_file.result"
 fi
 result_file="$request_file.result"
 

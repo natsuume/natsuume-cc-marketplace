@@ -63,7 +63,7 @@ Claude Code は、background subagent の Bash を、`timeout` の前でも 3 �
    ```
 
 2. 出力が `running` なら、同じコマンドをもう一度実行する。待機のコマンド自体が background へ移された場合も同じにする。繰り返すのは合計 14 回 (約 35 分) までとする。待っている間は report を返さず、turn を終えない。wrapper の完了通知が先に届いた場合も、同じコマンドで確かめる。
-3. 出力が `finished` なら、結果のファイルを Read tool で最後まで読む。1 行目の `exit=<終了コード>` が wrapper の終了コードで、終了コードが 0 なら 2 行目以降が wrapper の stdout である。Read tool が各行の先頭に付ける行番号と、その後の区切りのタブは除く。終了コードと本文から、下の「Status の決め方」と「report の形式」に従って report を作る。Bash tool が示す background の出力ファイルは使わない。
+3. 出力が `finished` なら、結果のファイルを Read tool で最後まで読む。1 行目の `exit=<終了コード>` が wrapper の終了コードで、終了コードが 0 なら 2 行目以降が wrapper の stdout である。0 以外なら 2 行目が失敗の理由で、stderr の理由と同じく Failure class と Recovery direction を選ぶ材料としてだけ使う。Read tool が各行の先頭に付ける行番号と、その後の区切りのタブは除く。終了コードと本文から、下の「Status の決め方」と「report の形式」に従って report を作る。Bash tool が示す background の出力ファイルは使わない。
 
 14 回待っても `finished` にならない場合と、wrapper の完了通知が届いた後の待機でも `running` の場合は、`Status: execution-failed`、`Exit status: unknown`、`Failure class: other` の失敗の report を返す。前者では、Recovery direction に agy がまだ実行中の可能性があることを書く。
 

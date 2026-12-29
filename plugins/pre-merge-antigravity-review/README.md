@@ -58,7 +58,7 @@ pre-merge-cross-review を同時に入れた場合、2 つの gate は独立に�
 | `.claude-pre-merge-antigravity-done-<agent_id>` | auto-mark (SubagentStop) | subagent が終了した印。同じ subagent を再開しても、記録を作り直せないようにする |
 | `.claude-pre-merge-antigravity-handback-<agent_id>` | auto-mark (PostToolUse) | `SubagentHandback` で届いた report の Status の判定 |
 
-結果のファイルは、background へ移された wrapper の結果を reviewer が読むために使い、reviewer の終了時に auto-mark が消します。前の wrapper が動いている間に review を起動し直した場合、前の wrapper は、後の review の印か結果があれば何も書かずに終わります。
+結果のファイルは、background へ移された wrapper の結果を reviewer が読むために使います。agy の回答を含み、次の review の起動時まで残ります。前の wrapper が動いている間に review を起動し直した場合、前の wrapper は自分の印が無いことを確かめ、結果も仮の記録も書かずに終わります。
 
 正式な記録と仮の記録は、1 行目が `pr=<PR 番号>`、2 行目が `head=<head の commit>` の 2 行だけのファイルです。昇格するのは次をすべて満たすときだけで、満たさなければ仮の記録を消します。
 
