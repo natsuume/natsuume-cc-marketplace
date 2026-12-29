@@ -3,7 +3,7 @@
 # Antigravity review を終えていない PR の `gh pr merge` を止める PreToolUse hook (merge gate)。
 # review を終えた証拠は、merge を実行する repo の git-dir 直下にあるローカル記録 (final) で、
 # PR 番号と現在の head SHA の両方に一致するときだけ merge を通す。PR の変更がテキスト系文書
-# だけの場合は記録を求めずに通す。GitHub には何も書かず、gh は PR 番号・head SHA・base branch 名
+# だけの場合は記録を求めずに通す。GitHub には何も書かず、gh は PR 番号と、head・base の commit
 # の取得だけに使う。
 #
 # pre-merge-cross-review の merge gate とは独立に判定する。両方の plugin を入れた環境では、
@@ -24,11 +24,12 @@
 #    ため受け付けない。コマンドの前後の空白・空行・`;` は照合の前に落とす
 # 4. 照合する repo は hook payload の `cwd` とする。欠落・空・非絶対パス・不在・cd 不能は deny
 #    する (hook プロセスの cwd では代用しない)
-# 5. `gh pr view --json number,headRefOid,baseRefName` で PR を得る。失敗した場合と、番号・
+# 5. `gh pr view --json number,headRefOid,baseRefOid` で PR を得る。失敗した場合と、番号・
 #    head SHA が得られない場合は deny する
-# 6. `refs/remotes/origin/<base>` と head SHA の merge-base から head までの変更がテキスト系文書
-#    だけ (lib/text-paths.sh) なら、記録を照合せずに通す。base branch 名が使えない値のときと、
-#    判定が成り立たないときは 7 へ進む
+# 6. PR の base commit (baseRefOid) と head SHA の merge-base から head までの変更がテキスト系文書
+#    だけ (lib/text-paths.sh) なら、記録を照合せずに通す。ローカルの remote-tracking ref は、
+#    base branch の実際の履歴と食い違うことがあるため使わない。base commit が不正なときと、
+#    ローカルに無いときなど判定が成り立たないときは 7 へ進む
 # 7. final (lib/markers.sh) が symlink でない通常ファイルで、2 行の形式を満たし、PR 番号と
 #    head SHA の両方が一致すれば通す。それ以外は deny し、
 #    `pre-merge-antigravity-review:antigravity-reviewer` の起動を案内する
@@ -155,9 +156,9 @@ fi
 view_pull_request() {
   cd "$PAYLOAD_CWD" || return 1
   if [ -n "$1" ]; then
-    gh pr view "$1" --json number,headRefOid,baseRefName 2> /dev/null
+    gh pr view "$1" --json number,headRefOid,baseRefOid 2> /dev/null
   else
-    gh pr view --json number,headRefOid,baseRefName 2> /dev/null
+    gh pr view --json number,headRefOid,baseRefOid 2> /dev/null
   fi
 }
 
@@ -169,13 +170,13 @@ pull_request_field() {
 PR_JSON=$(view_pull_request "$TARGET") || PR_JSON=""
 PR_NUMBER=$(pull_request_field number) || PR_NUMBER=""
 HEAD_SHA=$(pull_request_field headRefOid) || HEAD_SHA=""
-BASE_NAME=$(pull_request_field baseRefName) || BASE_NAME=""
+BASE_SHA=$(pull_request_field baseRefOid) || BASE_SHA=""
 
 if ! printf '%s' "$PR_NUMBER" | grep -qE '^[0-9]+$' \
   || ! printf '%s' "$HEAD_SHA" | grep -qE '^[0-9a-f]{40}$'; then
   deny "マージをブロックしました。merge 対象 PR の番号と head SHA を gh から取得できませんでした (PR を解決できない、認証が切れている、ネットワークに接続できない等)。
 
-\`gh pr view --json number,headRefOid,baseRefName\` が成功する状態にしてから、もう一度 \`gh pr merge\` を実行してください。"
+\`gh pr view --json number,headRefOid,baseRefOid\` が成功する状態にしてから、もう一度 \`gh pr merge\` を実行してください。"
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -186,20 +187,16 @@ if ! source "$SCRIPT_DIR/lib/markers.sh" 2> /dev/null; then
 plugin を再インストール (\`claude plugin install pre-merge-antigravity-review@natsuume-plugins\`) してから、もう一度 \`gh pr merge\` を実行してください。"
 fi
 
-# 文書だけの変更なら記録を求めない。wrapper と同じ関数を、remote-tracking ref の完全な名前と
-# head の SHA で呼ぶ。base branch 名は git の引数になるため、使えない値では判定しない。lib を
-# 読めない場合も、記録の照合へ進む。
-case "$BASE_NAME" in
-  "" | -*) ;;
-  *)
-    # shellcheck source=lib/text-paths.sh
-    if git check-ref-format --branch "$BASE_NAME" > /dev/null 2>&1 \
-      && source "$SCRIPT_DIR/lib/text-paths.sh" 2> /dev/null \
-      && is_text_only_range_in "$PAYLOAD_CWD" "refs/remotes/origin/${BASE_NAME}" "$HEAD_SHA"; then
-      exit 0
-    fi
-    ;;
-esac
+# 文書だけの変更なら記録を求めない。wrapper と同じ関数を、PR の base commit と head の SHA で
+# 呼ぶ。base commit は git の引数になるため、40 桁の 16 進数でなければ判定しない。lib を読めない
+# 場合と、base commit がローカルに無い場合も、記録の照合へ進む。
+if printf '%s' "$BASE_SHA" | grep -qE '^[0-9a-f]{40}$'; then
+  # shellcheck source=lib/text-paths.sh
+  if source "$SCRIPT_DIR/lib/text-paths.sh" 2> /dev/null \
+    && is_text_only_range_in "$PAYLOAD_CWD" "$BASE_SHA" "$HEAD_SHA"; then
+    exit 0
+  fi
+fi
 
 LAUNCH_INSTRUCTION="Agent tool で subagent_type=\"${REVIEWER_AGENT_TYPE}\", model=\"sonnet\" を起動してください。起動 mode は指定しません。起動 prompt は次の定型文だけを使います:
 

@@ -50,8 +50,9 @@
 # どの経路でも、昇格済みの final には触れない。git や jq が使えないなどの環境の失敗では何もせず
 # exit 0 で終わる (記録ができないので、merge gate が deny する)。
 #
-# 記録は hook が発火した時点の cwd の repo に置く。別の repo で review した記録は、merge gate が
-# 見つけられず deny になる。
+# 記録は、merge gate と同じく hook payload の `cwd` の repo に置く。`cwd` が無いか移動できない場合は
+# hook プロセスの cwd の repo を使う。別の repo で review した記録は、merge gate が見つけられず
+# deny になる。
 
 # 想定していない非 0 終了を stderr に知らせる。終了コードは変えない。
 report_unexpected_exit() {
@@ -222,6 +223,10 @@ else
 fi
 [ "$AGENT_TYPE" = "$REVIEWER_AGENT_TYPE" ] || exit 0
 
+PAYLOAD_CWD=$(payload_value '.cwd // empty')
+case "$PAYLOAD_CWD" in
+  /*) cd "$PAYLOAD_CWD" 2> /dev/null || true ;;
+esac
 GIT_DIR_PATH=$(git rev-parse --absolute-git-dir 2> /dev/null) || exit 0
 PENDING_RECORD=$(antigravity_pending_record_path "$GIT_DIR_PATH") || exit 0
 FINAL_RECORD=$(antigravity_final_record_path "$GIT_DIR_PATH") || exit 0

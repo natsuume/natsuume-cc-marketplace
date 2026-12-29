@@ -194,7 +194,7 @@ class HookHarness(unittest.TestCase):
         payload: dict[str, object] = {
             "number": PR_NUMBER,
             "headRefOid": self.head,
-            "baseRefName": "master",
+            "baseRefOid": git(self.repo, "rev-parse", "master"),
         }
         payload.update(overrides)
         (self.bin / "payload.json").write_text(
@@ -382,13 +382,21 @@ class MergeGateTest(HookHarness):
         self.set_pull_request()
         self.assert_denied(self.gate())
 
-    def test_unusable_base_name_falls_back_to_the_record(self) -> None:
+    def test_unusable_base_commit_falls_back_to_the_record(self) -> None:
         git(self.repo, "switch", "--quiet", "-c", "docs", "master")
         self.head = commit_file(self.repo, "docs/guide.md", "guide\n")
-        for base_name in (None, "-master", "bad..name", "missing"):
-            with self.subTest(base_name=base_name):
-                self.set_pull_request(baseRefName=base_name)
+        for base_commit in (None, "-master", "refs/remotes/origin/master", OTHER_SHA):
+            with self.subTest(base_commit=base_commit):
+                self.set_pull_request(baseRefOid=base_commit)
                 self.assert_denied(self.gate())
+
+    def test_text_only_check_ignores_a_diverged_remote_tracking_ref(self) -> None:
+        """base branch の force-push の後に fetch していない ref が PR のコードの commit を
+        含んでいても、PR の base commit からの変更にコードがあれば記録を求める。"""
+        git(self.repo, "update-ref", "refs/remotes/origin/master", "HEAD")
+        self.head = commit_file(self.repo, "docs/guide.md", "guide\n")
+        self.set_pull_request()
+        self.assert_denied(self.gate())
 
     def test_pull_request_that_cannot_be_resolved_is_denied(self) -> None:
         self.write_final()
@@ -408,8 +416,8 @@ class MergeGateTest(HookHarness):
         self.assertTrue(calls.is_file(), "gh を呼んでいない")
         self.assertEqual(
             [
-                f"pr view {PR_NUMBER} --json number,headRefOid,baseRefName",
-                "pr view --json number,headRefOid,baseRefName",
+                f"pr view {PR_NUMBER} --json number,headRefOid,baseRefOid",
+                "pr view --json number,headRefOid,baseRefOid",
             ],
             calls.read_text(encoding="utf-8").splitlines(),
         )
@@ -804,6 +812,19 @@ class AutoMarkTest(HookHarness):
             [PENDING_RECORD],
             sorted(path.name for path in self.git_dir.glob(f"{RECORD_PREFIX}*")),
         )
+
+    def test_payload_cwd_decides_the_repository(self) -> None:
+        other = self.base / "other"
+        init_repository(other)
+        payload = {
+            "hook_event_name": "SubagentStart",
+            "agent_id": self.AGENT_ID,
+            "agent_type": REVIEWER,
+            "cwd": str(self.repo),
+        }
+        self.run_hook(AUTO_MARK, payload, cwd=other)
+        self.assertTrue(self.launch_record().is_file())
+        self.assertEqual([], list((other / ".git").glob(f"{RECORD_PREFIX}*")))
 
     def test_environment_failures_are_silent(self) -> None:
         payload = {

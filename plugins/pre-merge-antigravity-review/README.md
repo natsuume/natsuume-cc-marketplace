@@ -35,8 +35,8 @@ claude plugin install pre-merge-antigravity-review@natsuume-plugins
 
 1. `--auto` / `--admin` / `--repo` / `-R` を含むコマンドは、review の記録があっても deny する
 2. 正規形 `gh pr merge [<番号>] [フラグ]` の単独のコマンドだけを受け付ける。番号は `gh pr merge` の直後に置き、フラグは `--name` / `--name=value` か単文字の `-d` の形に限る。リダイレクト・他のコマンドとの連結・quote・変数展開を含む形は deny する
-3. hook payload の `cwd` の repo で `gh pr view --json number,headRefOid,baseRefName` を実行し、PR の番号・head SHA・base branch 名を得る
-4. PR の変更がテキスト系文書だけなら、記録を求めずに通す
+3. hook payload の `cwd` の repo で `gh pr view --json number,headRefOid,baseRefOid` を実行し、PR の番号・head SHA・base commit を得る
+4. base commit と head の merge-base から head までの変更がテキスト系文書だけなら、記録を求めずに通す
 5. git-dir 直下の正式な記録が PR 番号と head SHA の両方に一致すれば通す。一致しなければ deny し、antigravity-reviewer の起動を案内する
 
 jq か gh が無い、PR を解決できない、記録の形式が不正などの理由で判定できない場合も deny します。通すときは何も出力せず、Claude Code の通常の許可の判定に委ねます。GitHub には何も書きません。
@@ -151,7 +151,7 @@ Recovery direction: <概念的な次の一手>
 4. PR の base commit がローカルの `refs/remotes/origin/<base>` に含まれること (`git merge-base --is-ancestor` で ancestor であること) を確かめる。含まれない場合 (ref が無い場合を含む) は `git -c fetch.writeCommitGraph=false -c remote.origin.followRemoteHEAD=never fetch --no-tags --refmap= --no-write-fetch-head --no-prune --recurse-submodules=no --no-auto-maintenance origin +refs/heads/<base>:refs/remotes/origin/<base>` を 1 度だけ実行して判定し直す。option は、tag の自動追従・設定済みの fetch の refmap による他の ref の更新・FETCH_HEAD の書き込み・prune・submodule への再帰・fetch の後の自動メンテナンス・commit-graph の書き込み・remote の HEAD の追従 (git 2.48 以降で `refs/remotes/origin/HEAD` を作る) を止め、書き込むのを取得した object と base の remote-tracking ref だけにするために付ける。fetch が失敗しても、並列に動く他の fetch が ref を更新していて判定が成り立てば続ける
 5. `git status --porcelain --untracked-files=all` の出力が空であること (未コミットの変更と未追跡のファイルが無いこと) を確かめる。利用者の `status.showUntrackedFiles` の設定によらず、未追跡のファイルを数える
 6. `git merge-base <head> refs/remotes/origin/<base>` で merge-base を求め、merge-base から `<head>` までの差分が空でないことを確かめる。`<head>` は、3 で PR の head と照合した commit で、HEAD を名前で解決し直さない
-7. merge-base から `<head>` までの変更がテキスト系文書だけなら、agy を起動せず、記録も書かずに、stdout に `Review skipped: text-only changes` の 1 行を出して exit 0 で終わる
+7. PR の base commit と `<head>` の merge-base から `<head>` までの変更がテキスト系文書だけなら、agy を起動せず、記録も書かずに、stdout に `Review skipped: text-only changes` の 1 行を出して exit 0 で終わる
 
 差分は `git diff --no-ext-diff --no-textconv --no-color --ignore-submodules=none --src-prefix=a/ --dst-prefix=b/ <merge-base> <head> --` で作るため、利用者の external diff・textconv・色・submodule の変更を隠す設定・path の接頭辞の設定は差分のファイルに反映されません (6 の空の差分の判定も、同じ external diff・textconv・submodule の扱いで行います)。実行前の状態を記録した後に、HEAD の commit が照合した commit のままで、working tree が clean のままであることを確かめ直し、変わっていれば agy を起動せずに終わります (exit 7 または exit 8)。差分の大きさの上限は設けません。
 
@@ -300,7 +300,8 @@ auto mode の classifier は、ユーザーの発言と tool call を見て操�
 - コマンドの検出は文字列の一致による。`gh pr merge` や wrapper の名前を引数や heredoc に含むだけのコマンドも deny されることがある。Read tool・Write tool を使うか、コマンドを言い換えて避ける
 - 記録の照合は PR 番号と head SHA だけで行う。PR の base branch を変えて差分が変わっても、head SHA が同じなら記録は有効なままになる
 - gate の確認から実際の merge までの間に head が更新された場合は検知しない。merge queue による遅延 merge も検知しない
-- 文書だけの PR の判定は、merge-base から head までの差分に現れる path だけを見る。途中の commit で加えて後で消したコードは見ない。merge gate は fetch しないため、ローカルの `refs/remotes/origin/<base>` が古いと、コードの変更を含むとみなして記録を求めることがある
+- 文書だけの PR の判定は、merge-base から head までの差分に現れる path だけを見る。途中の commit で加えて後で消したコードは見ない。merge gate は fetch しないため、PR の base commit がローカルに無ければ判定できず、記録を求める
+- 仮の記録は work tree ごとに 1 つなので、同じ work tree で antigravity-reviewer を同時に 2 つ以上動かすと、片方の終了がもう片方の仮の記録を消し、記録が残らないことがある。その場合は起動し直す
 - auto mode では、merge gate を通った `gh pr merge` も classifier に拒否されることがある。この plugin は、pre-merge-cross-review の hooks module のような、許可の判定を引き上げる仕組みを持たない
 - wrapper が base の remote-tracking ref を fetch で更新することがある。PR の base commit がローカルの `refs/remotes/origin/<base>` に含まれないとき (ref が無いときを含む)、上の option を付けた `git fetch` を 1 度だけ実行し、ref を remote の base branch に強制的に合わせる。fetch は `GIT_TERMINAL_PROMPT=0` と空の標準入力で実行するため、対話的な認証を求める remote では失敗し、exit 7 になる
 - fetch するのは PR の base commit がローカルの ref に含まれないときだけで、含まれていれば ref を remote の最新に合わせない

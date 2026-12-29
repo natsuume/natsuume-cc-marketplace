@@ -1790,6 +1790,17 @@ class WrapperTextOnlyChangesTest(WrapperHarness):
                 self.assertIn(" -c core.fsmonitor=false ", f"{call} ")
                 self.assertIn(" -c core.hooksPath=/dev/null ", f"{call} ")
 
+    def test_code_since_the_base_commit_is_reviewed_with_a_diverged_ref(self) -> None:
+        # remote-tracking ref が PR のコードの commit を含んでいて、ref からの差分は文書だけ。
+        (self.repo / "base.txt").write_text("changed\n", encoding="utf-8")
+        self.git("add", "base.txt")
+        self.git("commit", "--quiet", "-m", "code")
+        self.git("update-ref", "refs/remotes/origin/master", "HEAD")
+        (self.repo / "guide.md").write_text("guide 2\n", encoding="utf-8")
+        self.git("add", "guide.md")
+        self.git("commit", "--quiet", "-m", "docs 2")
+        self.assert_succeeded(self.run_wrapper(), "Status: pass")
+
     def test_code_beside_documents_is_reviewed(self) -> None:
         (self.repo / "base.txt").write_text("changed\n", encoding="utf-8")
         self.git("add", "base.txt")
