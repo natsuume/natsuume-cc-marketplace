@@ -42,6 +42,21 @@ bash "<段 1 の出力から選んだ絶対 path>" "<request file の絶対 path
 
 path の解決と wrapper の起動を command substitution や `&&` で 1 つのコマンドにまとめず、path を shell 変数で受け渡さない。wrapper の名前を含むコマンドに `|` や `&` を加えると、plugin の hook が deny する。段 1 が何も出力しなければ wrapper を起動せず、`Exit status: unknown`、`Failure class: other` の失敗 report を返し、Recovery direction で plugin の install 状態の確認を求める。
 
+### Bash tool が wrapper の実行を background へ移した場合
+
+Claude Code は、background subagent の Bash を、`timeout` の前でも 3 分で background へ移すことがある。agy の実行は数分から 25 分かかるため、多くの場合はこの手順になる。移されても wrapper は動き続け、終了すると結果を `<request file の絶対 path>.result` に書く。次の手順で結果を待ち、report を作る。wrapper を起動し直さない。
+
+1. 次の Bash を foreground で実行する (`timeout` は `170000`)。1 回の待機を 150 秒までにするのは、待機のコマンド自体が background へ移されないようにするためである。
+
+   ```
+   RESULT="<request file の絶対 path>.result"; end=$((SECONDS + 150)); until [ -e "$RESULT" ] || [ "$SECONDS" -ge "$end" ]; do sleep 5; done; if [ -e "$RESULT" ]; then echo "finished"; else echo "running"; fi
+   ```
+
+2. 出力が `running` なら、同じコマンドをもう一度実行する。待機のコマンド自体が background へ移された場合も同じにする。繰り返すのは合計 14 回 (約 35 分) までとする。待っている間は report を返さず、turn を終えない。wrapper の完了通知が先に届いた場合も、同じコマンドで確かめる。
+3. 出力が `finished` なら、結果のファイルを Read tool で最後まで読む。1 行目の `exit=<終了コード>` が wrapper の終了コードで、終了コードが 0 なら 2 行目以降が助言の本文である。Read tool が各行の先頭に付ける行番号と、その後の区切りのタブは除く。終了コードと本文から、下の「report の形式」に従って report を作る。Bash tool が示す background の出力ファイルは使わない。
+
+14 回待っても `finished` にならない場合と、wrapper の完了通知が届いた後の待機でも `running` の場合は、`Status: execution-failed`、`Exit status: unknown`、`Failure class: other` の失敗の report を返す。前者では、Recovery direction に agy がまだ実行中の可能性があることを書く。
+
 ## report の形式
 
 `SubagentHandback` tool が使える場合 (Claude Code の auto mode) は、report 全体を `SubagentHandback` の `message` として 1 回だけ渡す。呼び出しの後に書く締めの文は report ではない。`SubagentHandback` tool が無い場合は、report を最終メッセージとして返す。
@@ -85,7 +100,7 @@ Recovery direction: <概念的な次の一手>
 次の場合も `Status: execution-failed` とする。
 
 - wrapper が exit 0 で終了したが出力が空: `Exit status: 0`、`Failure class: incomplete-response`
-- Bash tool が wrapper の実行を background へ移した: 結果を回収せず、`Exit status: unknown`、`Failure class: other`。Recovery direction に、agy がまだ実行中の可能性があることを書く
+- background へ移された wrapper の結果を、上の手順で得られない: `Exit status: unknown`、`Failure class: other`
 - 手順 1 の Write が失敗した、または session scratchpad が示されていない: wrapper を起動せず、`Exit status: unknown`、`Failure class: other`。Bash (`echo` / `printf` / heredoc) による本文の書き出しや project 内への書き込みで代用しない
 
 失敗の report には wrapper の raw stdout / stderr、実行したコマンド、エラーメッセージの原文を含めない。wrapper が失敗時に stderr に出す理由は、Failure class と Recovery direction を選ぶ材料としてだけ使う。

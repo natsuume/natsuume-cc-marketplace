@@ -6,7 +6,7 @@ review を終えると、PR 番号と head の commit をローカルに記録�
 
 ## バージョン
 
-v1.0.0
+v1.0.1
 
 ## インストール
 
@@ -53,9 +53,12 @@ pre-merge-cross-review を同時に入れた場合、2 つの gate は独立に�
 |---|---|---|
 | `.claude-pre-merge-antigravity-reviewed` | auto-mark (SubagentStop) | 正式な記録。merge gate が照合する |
 | `.claude-pre-merge-antigravity-reviewed.pending` | wrapper | 仮の記録 |
+| `.claude-pre-merge-antigravity-result` | wrapper | 終了コードと agy の回答。実行中は、どの実行かを示す印を置く |
 | `.claude-pre-merge-antigravity-launch-<agent_id>` | auto-mark (SubagentStart) | review 開始時の HEAD |
 | `.claude-pre-merge-antigravity-done-<agent_id>` | auto-mark (SubagentStop) | subagent が終了した印。同じ subagent を再開しても、記録を作り直せないようにする |
 | `.claude-pre-merge-antigravity-handback-<agent_id>` | auto-mark (PostToolUse) | `SubagentHandback` で届いた report の Status の判定 |
+
+結果のファイルは、background へ移された wrapper の結果を reviewer が読むために使い、reviewer の終了時に auto-mark が消します。前の wrapper が動いている間に review を起動し直した場合、前の wrapper は、後の review の印か結果があれば何も書かずに終わります。
 
 正式な記録と仮の記録は、1 行目が `pr=<PR 番号>`、2 行目が `head=<head の commit>` の 2 行だけのファイルです。昇格するのは次をすべて満たすときだけで、満たさなければ仮の記録を消します。
 
@@ -88,6 +91,8 @@ tools は `Bash, Read`、model は `sonnet` に固定しています。
 2. wrapper が exit 0 で終わり、出力が `Review skipped: text-only changes` の 1 行だけの場合は、`Status: skipped` の report にする。それ以外の出力で exit 0 の場合は、agy の回答に `Status:` で始まる行がちょうど 1 つあり、その行が `Status: pass` か `Status: findings` であることを確かめる。回答の全体 (先頭と末尾の空白・空行を除く) が `Status: pass` の 1 行だけなら `Status: pass` の report に、`findings` で `## Finding` の節が 1 つ以上あれば各節を正規化して `Status: findings` の report にする。それ以外の回答 (`Status: pass` の前後に他の文がある回答を含む) は `Status: execution-failed` (`Failure class: incomplete-response`) にする
 3. finding を正規化する。agy の Severity が `P0` なら `Severity: P1`・`Source severity: P0`・`Disposition: must-fix-before-merge` にし、Severity が無いか不正なら `Source severity: unknown`・`Severity: P1`・`Disposition: must-fix-before-merge` にする。ID は `AGY`、Location、Cause class から決定的に作る
 4. report を返す。`SubagentHandback` tool がある場合はその `message` として 1 回だけ渡す
+
+Claude Code は、background subagent の Bash を、`timeout` の前でも 3 分で background へ移すことがあります。agy の review は 3 分を超えることが多いため、移された場合、runner は wrapper が書く結果のファイルを待ちます。待機は 1 回 150 秒までの Bash を 14 回 (約 35 分) まで繰り返し、終了コードと回答を結果のファイルから読んで report にします。
 
 wrapper は 1 回だけ実行し、失敗しても再実行しません。runner はファイルを書かず、Agent を起動せず、diff を自分で読んで review し直しません。report には実行できる command line・再利用できる payload・具体的な環境の値・再現の手順・wrapper と agy の raw stdout / stderr を含めず、agy が回答した finding を削除・格下げ・追加しません。
 
@@ -143,7 +148,7 @@ Recovery direction: <概念的な次の一手>
 
 ### wrapper (`scripts/run-pre-merge-antigravity-review.sh`)
 
-引数は取りません。起動したときの cwd が属する git の work tree を review の対象とします。最初に git-dir 直下の前回の記録 (正式な記録と仮の記録) を消し、次の順に review の範囲を決めます。
+引数は取りません。起動したときの cwd が属する git の work tree を review の対象とします。最初に git-dir 直下の前回の記録 (正式な記録と仮の記録) と結果のファイルを消し、次の順に review の範囲を決めます。
 
 1. HEAD が branch を指していることを確かめる
 2. wrapper の cwd で `gh pr view --json number,baseRefName,headRefOid,baseRefOid` を実行し、current branch の PR の番号・base branch 名・head の commit・base の commit を得る。番号は数字だけでできていること、base branch 名は `-` で始まらず `git check-ref-format --branch` を満たすこと、2 つの commit は 40 桁の小文字の 16 進数であることを確かめる
@@ -319,7 +324,7 @@ auto mode の classifier は、ユーザーの発言と tool call を見て操�
 - すべての worktree が共有する git config (common dir の `config`) を review 中に他の操作 (別の worktree での `git config` 等) が変えると、wrapper は変更と判定して exit 5 にする
 - 一時的な index に stage できない path (checkout されていない入れ子の repo、読めない未追跡のファイル) が working tree にあると、実行前の記録に失敗し、wrapper は agy を起動せずに exit 1 になる。working tree の内容の比較では、入れ子の repo は gitlink (その repo の HEAD の commit) としてだけ比べる。ignore されていない linked worktree が review の対象の work tree の中にあると、その worktree も入れ子の repo として gitlink で比べるため、その worktree での commit で exit 5 になる
 - 大きなリポジトリでは、事後の検知が実行前後に working tree 全体を読むため時間がかかる
-- Bash tool が wrapper の実行を background へ移した場合、runner は結果を回収せず `Status: execution-failed` を返す。このとき agy はまだ実行中の可能性がある
+- background に移された wrapper が約 35 分以内に終わらない場合、runner は `Status: execution-failed` を返す。その後に wrapper が成功しても、記録は正式な記録に昇格しない
 - wrapper は agy の JSON 出力の形式 (`status` / `response` / `denied_actions`) と、`-p` を最後に置く引数の制約に合わせて作っている。この形式と制約は agy 1.5.18 (2026-11-27、WSL2) で確認され、2026-11-29 には agy 1.5.20 (WSL2) でも antigravity-advisor の wrapper が同じ形式の応答を受け付けた。macOS での実 agy の動作は未確認
 
 ## ファイル構成

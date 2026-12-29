@@ -134,16 +134,16 @@
 #
 # ## 結果のファイル
 #
-# request のファイルの path に `.result` を付けた path に、終了するときに結果を書く。1 行目が `exit=<終了コード>` で、
-# 終了コードが 0 なら 2 行目以降に stdout に出したものと同じ内容が続く。
+# request のファイルの path に `.result` を付けた path に、終了するときに結果を書く。1 行目が
+# `exit=<終了コード>` で、終了コードが 0 なら 2 行目以降に stdout に出したものと同じ内容が続く。
 #
 # Claude Code は、background subagent の foreground の Bash を、timeout の前でも 3 分で background
 # へ移すことがある。その場合も runner が終了を知って結果を読めるようにするためのファイルである。
-# 同じディレクトリの一時ファイルから rename して置くため、ファイルがあれば内容は書き終わって
-# いる。前回のファイルは起動時に消す。引数の
-# 検査で失敗した場合は書かない。
-# SIGKILL などで EXIT trap が動かずに終わった場合は、ファイルを作らない。書き込みに失敗しても
-# 終了コードは変えない。
+#
+# - 前回のファイルは起動時に消す
+# - 同じディレクトリの一時ファイルから rename して置く。ファイルがあれば内容は書き終わっている
+# - 引数の検査で失敗した場合と、SIGKILL などで EXIT trap が動かずに終わった場合は書かない
+# - 結果の書き込みに失敗しても終了コードは変えない
 #
 # ## 制約
 #
@@ -171,6 +171,8 @@ repository_root=""
 git_directory=""
 git_common_directory=""
 object_directory=""
+result_file=""
+result_file_temporary=""
 
 log() {
   printf '%s %s\n' "$LOG_PREFIX" "$1" >&2
@@ -188,6 +190,29 @@ remove_temporary_directories() {
   if [ -n "$state_directory" ]; then
     rm -rf "$state_directory"
   fi
+}
+
+# 終了コードと、stdout に出した本文を結果のファイルに書く。書けなくても終了コードは変えない。
+# $1: 終了コード
+write_result() {
+  [ -n "$result_file" ] || return 0
+  result_file_temporary=$(mktemp "$result_file.XXXXXX" 2> /dev/null) || return 0
+  if {
+    printf 'exit=%s\n' "$1"
+    if [ "$1" -eq 0 ]; then
+      cat "$state_directory/response"
+    fi
+  } > "$result_file_temporary" 2> /dev/null; then
+    mv -f "$result_file_temporary" "$result_file" 2> /dev/null
+  fi
+  rm -f "$result_file_temporary"
+}
+
+# EXIT trap。結果の本文は一時ディレクトリにあるため、削除する前に書く。
+# $1: 終了コード
+finish() {
+  write_result "$1"
+  remove_temporary_directories
 }
 
 # wrapper が実行する git コマンドの共通形。index の更新・fsmonitor のコマンド・split index
@@ -496,7 +521,7 @@ is_complete_response() {
   ' "$1" > /dev/null 2>&1
 }
 
-trap remove_temporary_directories EXIT
+trap 'finish "$?"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -515,6 +540,12 @@ fi
 if [ ! -s "$request_file" ]; then
   fail 2 "相談 request のファイルが空です: $request_file"
 fi
+
+# --- 前回の結果 ---
+if ! rm -f "$request_file.result" 2> /dev/null; then
+  fail 1 "前回の結果のファイルを削除できません: $request_file.result"
+fi
+result_file="$request_file.result"
 
 # --- 必要なコマンド ---
 if ! command -v agy > /dev/null 2>&1; then

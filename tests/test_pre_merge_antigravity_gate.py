@@ -764,10 +764,12 @@ class AutoMarkTest(HookHarness):
                 self.assertTrue(result_file.exists(), "途中の stop では消さない")
                 self.stop(report, agent_id=agent_id)
                 self.assertFalse(result_file.exists())
-        # 記録の無い stop (再開した subagent の終了など) でも消す。
+        # 再開した subagent の終了では、起動し直した review の結果を消さない。
         result_file.write_text("exit=0\nStatus: pass\n", encoding="utf-8")
-        self.stop(PASS_REPORT, agent_id="unknown")
-        self.assertFalse(result_file.exists())
+        for agent_id in ("result0", "unknown"):
+            with self.subTest(agent_id=agent_id):
+                self.stop(PASS_REPORT, agent_id=agent_id)
+                self.assertTrue(result_file.exists())
 
     def test_intermediate_stop_consumes_nothing(self) -> None:
         self.start()

@@ -87,8 +87,10 @@ RESULT_FILE = ".claude-pre-merge-antigravity-result"
 # subagent の Bash が background へ移される 180 秒より短くする。
 WAIT_COMMAND = (
     'RESULT="$(git rev-parse --absolute-git-dir)/.claude-pre-merge-antigravity-result"; '
-    'end=$((SECONDS + 150)); until [ -e "$RESULT" ] || [ "$SECONDS" -ge "$end" ]; '
-    'do sleep 5; done; if [ -e "$RESULT" ]; then echo "finished"; else echo "running"; fi'
+    "end=$((SECONDS + 150)); until grep -q '^exit=' \"$RESULT\" 2>/dev/null "
+    '|| [ "$SECONDS" -ge "$end" ]; do sleep 5; done; '
+    "if grep -q '^exit=' \"$RESULT\" 2>/dev/null; "
+    'then echo "finished"; else echo "running"; fi'
 )
 # 既存の wrapper 検出 gate が Bash の command と照合する文字列。この plugin の wrapper の
 # 名前と runner の command は、これらを部分文字列として含まない。
@@ -330,7 +332,10 @@ else
   printf 'outside\n' > "$record_dir/cwd-git"
 fi
 if [ -n "${FAKE_AGY_OBSERVE:-}" ]; then
-  if [ -e "$FAKE_AGY_OBSERVE" ]; then echo present; else echo absent; fi > "$FAKE_AGY_OBSERVED"
+  cat "$FAKE_AGY_OBSERVE" > "$FAKE_AGY_OBSERVED"
+fi
+if [ -n "${FAKE_AGY_REPLACE:-}" ]; then
+  printf '%s' "$FAKE_AGY_REPLACE_WITH" > "$FAKE_AGY_REPLACE"
 fi
 if [ -n "${FAKE_AGY_TERMINATE_PARENT:-}" ]; then
   kill -TERM "$PPID"
@@ -1800,7 +1805,7 @@ class WrapperResultFileTest(WrapperHarness):
         self.assert_failed(self.run_wrapper(gh_exit=1), 7, agy_invoked=False)
         self.assertEqual("exit=7\n", read_text(self.result_file))
 
-    def test_result_is_absent_while_agy_is_running(self) -> None:
+    def test_result_has_no_exit_code_while_agy_is_running(self) -> None:
         self.result_file.write_text("exit=0\nStatus: pass\n", encoding="utf-8")
         observed = self.base / "observed"
         result = self.run_wrapper(
@@ -1810,7 +1815,21 @@ class WrapperResultFileTest(WrapperHarness):
             }
         )
         self.assert_succeeded(result, "Status: pass")
-        self.assertEqual("absent\n", read_text(observed))
+        self.assertRegex(read_text(observed), r"\Arunning=[0-9-]+\n\Z")
+
+    def test_superseded_run_writes_neither_result_nor_record(self) -> None:
+        for newer in ("running=other-run\n", "exit=0\nStatus: pass\n"):
+            with self.subTest(newer=newer):
+                (self.records / "invocations").unlink(missing_ok=True)
+                result = self.run_wrapper(
+                    extra_env={
+                        "FAKE_AGY_REPLACE": str(self.result_file),
+                        "FAKE_AGY_REPLACE_WITH": newer,
+                    }
+                )
+                self.assert_failed(result, 1, agy_invoked=True)
+                self.assertEqual(newer, read_text(self.result_file))
+                self.assertFalse((self.repo / ".git" / PENDING_RECORD).exists())
 
     def test_termination_signal_writes_the_exit_code(self) -> None:
         result = self.run_wrapper(extra_env={"FAKE_AGY_TERMINATE_PARENT": "1"})
@@ -2017,6 +2036,7 @@ class ReviewerAgentContractTest(unittest.TestCase):
             directory = Path(temporary)
             run_git(directory, directory, "init", "--quiet")
             result_file = directory / ".git" / RESULT_FILE
+            result_file.write_text("running=1-2-3\n", encoding="utf-8")
             command = WAIT_COMMAND.replace("150", "1").replace(
                 "sleep 5", "sleep 1"
             )
@@ -2166,6 +2186,7 @@ class WrapperScriptStaticTest(unittest.TestCase):
             PENDING_RECORD,
             RESULT_FILE,
             "exit=<終了コード>",
+            "running=<実行の識別子>",
             SKIPPED_OUTPUT,
             "stdout",
             "stderr",

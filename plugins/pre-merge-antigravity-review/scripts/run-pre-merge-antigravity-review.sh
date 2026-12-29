@@ -239,16 +239,21 @@
 #
 # ## 結果のファイル
 #
-# git-dir 直下の `.claude-pre-merge-antigravity-result` に、終了するときに結果を書く。1 行目が `exit=<終了コード>` で、
-# 終了コードが 0 なら 2 行目以降に stdout に出したものと同じ内容が続く。
+# git-dir 直下の `.claude-pre-merge-antigravity-result` に、終了するときに結果を書く。1 行目が
+# `exit=<終了コード>` で、終了コードが 0 なら 2 行目以降に stdout に出したものと同じ内容が続く。
 #
 # Claude Code は、background subagent の foreground の Bash を、timeout の前でも 3 分で background
 # へ移すことがある。その場合も runner が終了を知って結果を読めるようにするためのファイルである。
-# 同じディレクトリの一時ファイルから rename して置くため、ファイルがあれば内容は書き終わって
-# いる。前回のファイルは起動時に消す。git-dir を
-# 求める前 (処理の 5 より前) に失敗した場合は書かない。
-# SIGKILL などで EXIT trap が動かずに終わった場合は、ファイルを作らない。書き込みに失敗しても
-# 終了コードは変えない。
+#
+# - 前回のファイルは起動時に消し、実行中は `running=<実行の識別子>` の 1 行だけのファイルを置く
+# - どちらの内容も、同じディレクトリの一時ファイルから rename して置く。`exit=` の行があれば
+#   内容は書き終わっている
+# - 終了時に別の実行の `running=` か `exit=` があれば、後から review が起動されているため、
+#   結果も仮の記録も書かない (仮の記録を書く前なら exit 1)。ファイルが無い場合は書く。後の
+#   review が先に終わって消した場合に残る仮の記録は昇格せず、次の起動時に消える
+# - git-dir を求める前 (処理の 5 より前) に失敗した場合は書かない
+# - SIGKILL などで EXIT trap が動かずに終わった場合は、`running=` の行が残る
+# - 結果の書き込みに失敗しても終了コードは変えない
 #
 # ## 制約
 #
@@ -281,6 +286,10 @@ git_directory=""
 git_common_directory=""
 object_directory=""
 pending_record=""
+result_file=""
+result_file_temporary=""
+run_marker="running=$$-$(date +%s)-$RANDOM"
+review_skipped=0
 pending_record_temporary=""
 
 log() {
@@ -302,6 +311,47 @@ remove_temporary_files() {
   if [ -n "$state_directory" ]; then
     rm -rf "$state_directory"
   fi
+}
+
+# この実行の後に、別の review が起動されているか。結果のファイルが無い場合は偽にする。
+is_superseded() {
+  [ -e "$result_file" ] && [ "$(sed -n '1p' "$result_file" 2> /dev/null)" != "$run_marker" ]
+}
+
+# この実行の印を結果のファイルに書く。
+mark_running() {
+  result_file_temporary=$(mktemp "$result_file.XXXXXX" 2> /dev/null) || return 1
+  printf '%s\n' "$run_marker" > "$result_file_temporary" || return 1
+  mv -f "$result_file_temporary" "$result_file" 2> /dev/null || return 1
+  result_file_temporary=""
+}
+
+# 終了コードと、stdout に出した本文を結果のファイルに書く。書けなくても終了コードは変えない。
+# $1: 終了コード
+write_result() {
+  [ -n "$result_file" ] || return 0
+  ! is_superseded || return 0
+  result_file_temporary=$(mktemp "$result_file.XXXXXX" 2> /dev/null) || return 0
+  if {
+    printf 'exit=%s\n' "$1"
+    if [ "$1" -eq 0 ]; then
+      if [ "$review_skipped" -eq 1 ]; then
+        printf '%s\n' "$SKIPPED_OUTPUT"
+      else
+        cat "$state_directory/response"
+      fi
+    fi
+  } > "$result_file_temporary" 2> /dev/null; then
+    mv -f "$result_file_temporary" "$result_file" 2> /dev/null
+  fi
+  rm -f "$result_file_temporary"
+}
+
+# EXIT trap。結果の本文は一時ディレクトリにあるため、削除する前に書く。
+# $1: 終了コード
+finish() {
+  write_result "$1"
+  remove_temporary_files
 }
 
 # wrapper が実行する git コマンドの共通形。index の更新・fsmonitor のコマンド・split index
@@ -515,12 +565,15 @@ prepare_git_context() {
   [ -n "$repository_root" ] && [ -n "$git_directory" ] && [ -n "$git_common_directory" ] && [ -n "$object_directory" ]
 }
 
-# git-dir 直下に残っている前回の review の記録を消し、仮の記録の path を決める。
+# git-dir 直下に残っている前回の review の記録と結果を消し、仮の記録と結果の path を決める。
 discard_previous_records() {
-  local final_record
+  local final_record previous_result
   final_record=$(antigravity_final_record_path "$git_directory") || return 1
   pending_record=$(antigravity_pending_record_path "$git_directory") || return 1
-  rm -f "$final_record" "$pending_record" 2> /dev/null
+  previous_result=$(antigravity_result_path "$git_directory") || return 1
+  rm -f "$final_record" "$pending_record" "$previous_result" 2> /dev/null || return 1
+  result_file=$previous_result
+  mark_running
 }
 
 # 仮の記録を書く。読み手が書きかけの内容を見ないよう、同じディレクトリの一時ファイルから
@@ -673,7 +726,7 @@ is_complete_response() {
   ' "$1" > /dev/null 2>&1
 }
 
-trap remove_temporary_files EXIT
+trap 'finish "$?"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -746,7 +799,7 @@ esac
 
 # --- 前回の記録 ---
 discard_previous_records ||
-  fail 1 "git-dir 直下に残っている前回の review の記録を削除できません (${git_directory})"
+  fail 1 "git-dir 直下の review の記録を、削除または初期化できません (${git_directory})"
 
 # --- branch ---
 branch_status=0
@@ -838,6 +891,7 @@ case $diff_status in
 esac
 # merge gate も同じ関数を同じ範囲で呼び、成り立てば記録を求めない。
 if is_text_only_review_range "$local_head"; then
+  review_skipped=1
   printf '%s\n' "$SKIPPED_OUTPUT"
   exit 0
 fi
@@ -924,6 +978,9 @@ fi
 # 取り出しに失敗したときに stdout へ途中まで出さないよう、一度ファイルに書いてから出す。
 if ! jq -r -s '.[0].response' "$state_directory/agy-stdout" > "$state_directory/response" 2> /dev/null; then
   fail 1 "agy の応答から本文を取り出せません"
+fi
+if is_superseded; then
+  fail 1 "この review の実行中に、同じ work tree で別の review が起動されました。結果と記録は書きません"
 fi
 # 0 以外で終わるときは stdout に何も出さないため、記録を書けてから本文を出す。
 write_pending_record ||

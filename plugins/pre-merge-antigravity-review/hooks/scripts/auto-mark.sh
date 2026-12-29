@@ -45,7 +45,9 @@
 #   4. Status が有効で、launch の HEAD・現在の HEAD・pending の head が一致し、pending が symlink で
 #      ない通常ファイルで 2 行の形式を満たすときだけ、pending を final に rename する。それ以外は
 #      pending を消す
-#   1 と 4 のどちらでも、wrapper が書いた結果のファイルを消す (agy の回答を残さないため)
+#   4 まで進んだ終了では、wrapper が書いた結果のファイルも消す (agy の回答を残さないため)。
+#   1 で終える場合は消さない。前の wrapper の完了通知で再開した subagent の終了が、起動し直した
+#   review の結果を、読まれる前に消さないようにするため
 # - PostToolUseFailure (Agent / Task): 起動自体の失敗。pending を消す
 #
 # どの経路でも、昇格済みの final には触れない。git や jq が使えないなどの環境の失敗では何もせず
@@ -193,7 +195,7 @@ handle_subagent_stop() {
   launch_head=$(cat "$LAUNCH_RECORD" 2> /dev/null)
   create_record_exclusively "$DONE_RECORD" "$launch_head"
   [ -e "$DONE_RECORD" ] || return 0
-  rm -f "$LAUNCH_RECORD" 2> /dev/null
+  rm -f "$LAUNCH_RECORD" "$RESULT_FILE" 2> /dev/null
 
   if is_regular_file "$HANDBACK_RECORD"; then
     status=$(cat "$HANDBACK_RECORD" 2> /dev/null)
@@ -232,6 +234,7 @@ esac
 GIT_DIR_PATH=$(git rev-parse --absolute-git-dir 2> /dev/null) || exit 0
 PENDING_RECORD=$(antigravity_pending_record_path "$GIT_DIR_PATH") || exit 0
 FINAL_RECORD=$(antigravity_final_record_path "$GIT_DIR_PATH") || exit 0
+RESULT_FILE=$(antigravity_result_path "$GIT_DIR_PATH") || exit 0
 
 if [ "$EVENT" = "PostToolUseFailure" ]; then
   discard_pending
