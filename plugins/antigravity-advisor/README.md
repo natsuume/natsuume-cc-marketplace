@@ -6,7 +6,7 @@ Antigravity CLI (`agy`) を read-only の助言役 (advisor) として相談す�
 
 ## バージョン
 
-v0.2.0
+v0.3.0
 
 ## インストール
 
@@ -26,7 +26,7 @@ claude plugin install antigravity-advisor@natsuume-plugins
 
 ### 規律の注入 (hooks)
 
-`hooks/hooks.json` は matcher を付けずに次の 2 つを登録します。SessionStart の script は source と permission_mode で、SubagentStart の script は agent_type で注入する内容を変えません。
+`hooks/hooks.json` は、規律を注入する 2 つの script を matcher なしで登録します。SessionStart の script は source と permission_mode で、SubagentStart の script は agent_type で注入する内容を変えません。
 
 | イベント | script | 注入する本文 |
 |---|---|---|
@@ -48,6 +48,12 @@ subagent 向けの規律は、委任指示が antigravity-advisor の使用を�
 
 本文の長さの上限は、メインセッション向けが cross-model-advisor の注入本文と同じ 8,000 文字 (UTF-16 code unit)、subagent を起動するたびに注入される subagent 向けが 2,000 文字で、テストで検査します。
 
+### wrapper の起動制限 (PreToolUse, `Bash`)
+
+`hooks/scripts/block-bg-antigravity-advisor-wrapper.sh` が、wrapper の名前 (`run-antigravity-advisor.sh`) を含むコマンドを、antigravity-advisor-runner 以外から実行した場合に deny し、runner の起動を案内します。runner からの実行でも、`run_in_background` の指定と、単独の `&` か `|` を含む形は deny します。jq が無い場合は判定せずに通します。
+
+agy の直接の起動は検査しません。利用枠の取得や PR のレビューなど、相談以外で agy を使う経路と区別できないためです。
+
 ### consult skill (`/antigravity-advisor:consult`)
 
 1. 相談 request を self-contained に組み立てる。目的、制約・受入基準、現在の方針、集めた証拠、具体的な問い、期待する回答形式の 6 項目を含め、リポジトリ内のファイルは絶対パスで示す。agy はディレクトリの一覧や検索のツールを使えない可能性があるため、読ませたいファイルは絶対パスで列挙する
@@ -60,7 +66,7 @@ subagent 向けの規律は、委任指示が antigravity-advisor の使用を�
 tools は `Bash, Write, Read`、model は `sonnet` に固定しています。
 
 1. Write tool で、親から受け取った request を一字一句そのまま session scratchpad の一意なファイルに書く。project 内へは書かず、本文を Bash の command に載せない
-2. `bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-antigravity-advisor.sh" "<request file の絶対 path>"` を foreground の Bash 1 回 (`timeout` 1800000) で、cwd を変えずに起動する。`${CLAUDE_PLUGIN_ROOT}` が空、または展開した path に wrapper が無い場合は、別の Bash で plugin cache を `find` で検索して version ディレクトリの semver が最も新しい wrapper の絶対 path を表示させ、その path を literal に書いた次の Bash で起動する
+2. `bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-antigravity-advisor.sh" "<request file の絶対 path>"` を foreground の Bash 1 回 (`timeout` 1800000) で、cwd を変えずに起動する。`${CLAUDE_PLUGIN_ROOT}` が空、または展開した path に wrapper が無い場合は、別の Bash で plugin cache の wrapper を列挙し、version が最も新しいものの絶対 path を literal に書いた次の Bash で起動する
 3. wrapper の結果を report にして返す。`SubagentHandback` tool がある場合はその `message` として 1 回だけ渡す
 
 wrapper は 1 回だけ実行し、失敗しても再実行しません。runner は request のファイル以外への書き込みと Agent の起動を行いません。
@@ -199,6 +205,8 @@ wrapper が実行する git コマンドにはすべて `GIT_OPTIONAL_LOCKS=0` �
 - すべての worktree が共有する git config (common config。common dir の `config`) を相談中に他の操作 (別の worktree での `git config` 等) が変えると、wrapper は変更と判定して exit 5 にする
 - 一時的な index に stage できない path (checkout されていない入れ子の repo、読めない未追跡のファイル) が working tree にあると、実行前の記録に失敗し、wrapper は agy を起動せずに exit 1 になる。working tree の内容の比較では、入れ子の repo は gitlink (その repo の HEAD の commit) としてだけ比べる。ignore されていない linked worktree が相談対象の work tree の中にあると、その worktree も入れ子の repo として gitlink で比べるため、その worktree での commit で exit 5 になる
 - 大きなリポジトリでは、事後の検知が実行前後に working tree 全体を読むため時間がかかる
+- wrapper の起動制限は、コマンドの文字列の一致で判定する。wrapper の名前を引数や heredoc に含むだけのコマンドも deny されることがある。Read tool を使うか、コマンドを言い換えて避ける
+- wrapper の起動制限の matcher が `Bash` のため、PowerShell tool (`CLAUDE_CODE_USE_POWERSHELL_TOOL=1` で Linux / macOS でも有効にできる) からの起動は観測しない。Monitor tool から実行されたコマンドには、Claude Code v2.1.314 以降で `Bash` の matcher の hook が発火する。それより前の版では観測しない
 - agy の応答は `--print-timeout 25m` で 25 分に制限される。runner の Bash の timeout は 30 分
 - Bash tool が wrapper の実行を background へ移した場合、runner は結果を回収せず `Status: execution-failed` を返す。このとき agy はまだ実行中の可能性がある
 - wrapper は agy の JSON 出力の形式 (`status` / `response` / `denied_actions`) と、`-p` を最後に置く引数の制約を前提にする。この前提は agy 1.5.18 (2026-11-27、WSL2) で確認した。macOS での実 agy の動作は未確認
@@ -209,9 +217,10 @@ wrapper が実行する git コマンドにはすべて `GIT_OPTIONAL_LOCKS=0` �
 | ファイル | 役割 |
 |---|---|
 | `.claude-plugin/plugin.json` | plugin の manifest |
-| `hooks/hooks.json` | SessionStart と SubagentStart に注入 script を登録する |
+| `hooks/hooks.json` | 規律を注入する script と、wrapper の起動を制限する script を登録する |
 | `hooks/scripts/inject-antigravity-rules.sh` | main session 向けの規律を注入する |
 | `hooks/scripts/inject-antigravity-rules-subagent.sh` | subagent 向けの規律を注入する |
+| `hooks/scripts/block-bg-antigravity-advisor-wrapper.sh` | wrapper の起動を antigravity-advisor-runner の foreground の実行に限る |
 | `hooks/prompts/antigravity-rules.md` | main session 向けの規律の本文 |
 | `hooks/prompts/antigravity-rules-subagent.md` | subagent 向けの規律の本文 |
 | `skills/consult/SKILL.md` | 相談 request の組み立て、runner の起動、助言の扱い、失敗時の対応 |
