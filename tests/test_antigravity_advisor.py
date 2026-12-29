@@ -119,12 +119,17 @@ FALLBACK_LOOKUP_COMMAND = (
     "'*/antigravity-advisor/*/scripts/run-antigravity-advisor.sh' -type f 2>/dev/null"
 )
 
-# Bash が background に移されたときに、runner が結果を待つコマンド。1 回の長さは、background
+# wrapper が終了時に stderr へ出す行。runner はこの行で、background に移された実行の終了を知る。
+EXIT_LINE_PREFIX = "antigravity-wrapper-exit="
+# Bash が background に移されたときに、runner が終了を待つコマンド。1 回の長さは、background
 # subagent の Bash が background へ移される 180 秒より短くする。
+OUTPUT_PLACEHOLDER = "<出力ファイルの絶対 path>"
 WAIT_COMMAND = (
-    'RESULT="<request file の絶対 path>.result"; '
-    'end=$((SECONDS + 150)); until [ -e "$RESULT" ] || [ "$SECONDS" -ge "$end" ]; '
-    'do sleep 5; done; if [ -e "$RESULT" ]; then echo "finished"; else echo "running"; fi'
+    'OUTPUT="<出力ファイルの絶対 path>"; end=$((SECONDS + 150)); until grep -q \'^antigravity-w'
+    'rapper-exit=\' "$OUTPUT" 2>/dev/null || [ ! -e "$OUTPUT" ] || [ "$SECONDS" -ge "$'
+    'end" ]; do sleep 5; done; if [ ! -e "$OUTPUT" ]; then echo "missing"; elif grep '
+    '-q \'^antigravity-wrapper-exit=\' "$OUTPUT"; then echo "finished"; else echo "runn'
+    'ing"; fi'
 )
 
 # wrapper の終了コードと、runner が report に書く Failure class の対応。
@@ -464,7 +469,7 @@ class WrapperHarness(unittest.TestCase):
         fake_env.update(extra_env or {})
         if args is None:
             args = [str(self.request)]
-        return subprocess.run(
+        result = subprocess.run(
             [BASH, str(WRAPPER), *args],
             cwd=str(cwd or self.workdir),
             env=self.wrapper_environment(
@@ -480,6 +485,12 @@ class WrapperHarness(unittest.TestCase):
             check=False,
             timeout=60,
         )
+        # どの経路で終わっても、終了の行が stderr の最後に 1 つだけある。
+        lines = result.stderr.splitlines(keepends=True)
+        self.assertEqual(f"{EXIT_LINE_PREFIX}{result.returncode}\n", lines[-1:][0])
+        result.stderr = "".join(lines[:-1])
+        self.assertNotIn(EXIT_LINE_PREFIX, result.stderr)
+        return result
 
     def agy_invocation_count(self) -> int:
         invocations = self.records / "invocations"
@@ -895,54 +906,9 @@ class WrapperRequiredCommandTest(WrapperHarness):
     def test_missing_agy_and_missing_jq_are_reported_differently(self) -> None:
         missing_agy = self.run_wrapper(with_agy=False)
         self.assertEqual(3, missing_agy.returncode, missing_agy.stderr)
-        Path(f"{self.request}.result").unlink()
         missing_jq = self.run_wrapper(with_jq=False)
         self.assertEqual(3, missing_jq.returncode, missing_jq.stderr)
         self.assertNotEqual(missing_agy.stderr, missing_jq.stderr)
-
-
-class WrapperResultFileTest(WrapperHarness):
-    """終了コードと助言を request の隣に残し、background に移されても読めるようにする。"""
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.result_file = Path(f"{self.request}.result")
-
-    def test_success_writes_the_exit_code_and_the_advice(self) -> None:
-        result = self.run_wrapper(agy_stdout=success_payload("助言の 1 行目\n\n2 行目"))
-        self.assert_succeeded(result, "助言の 1 行目\n\n2 行目")
-        self.assertEqual(f"exit=0\n{result.stdout}", read_text(self.result_file))
-        self.assertEqual(
-            sorted([self.request.name, self.result_file.name]),
-            sorted(path.name for path in self.request.parent.iterdir()),
-            "一時ファイルを残さない",
-        )
-
-    def test_failure_writes_the_exit_code_and_the_reason(self) -> None:
-        cases = ((4, {"agy_exit": 3}), (6, {"agy_stdout": success_payload("")}))
-        for exit_code, options in cases:
-            with self.subTest(exit_code=exit_code):
-                self.result_file.unlink(missing_ok=True)
-                result = self.run_wrapper(**options)
-                self.assertEqual(exit_code, result.returncode, result.stderr)
-                reason = result.stderr.split("] ", 1)[1]
-                self.assertEqual(
-                    f"exit={exit_code}\n{reason}", read_text(self.result_file)
-                )
-
-    def test_invalid_request_writes_nothing(self) -> None:
-        missing = self.request.parent / "missing.md"
-        self.assert_failed(self.run_wrapper([str(missing)]), 2, agy_invoked=False)
-        self.assertFalse(Path(f"{missing}.result").exists())
-
-    def test_existing_file_is_neither_removed_nor_overwritten(self) -> None:
-        self.result_file.write_text("利用者のファイル\n", encoding="utf-8")
-        self.assert_failed(self.run_wrapper(), 2, agy_invoked=False)
-        self.assertEqual("利用者のファイル\n", read_text(self.result_file))
-        self.result_file.unlink()
-        self.result_file.symlink_to(self.request.parent / "missing")
-        self.assert_failed(self.run_wrapper(), 2, agy_invoked=False)
-        self.assertTrue(self.result_file.is_symlink())
 
 
 class WrapperAgyFailureTest(WrapperHarness):
@@ -1495,7 +1461,7 @@ class RunnerAgentContractTest(unittest.TestCase):
             "Exit status: <数値 or unknown>",
             "Failure class: " + " | ".join(FAILURE_CLASSES),
             "Recovery direction: <概念的な次の一手>",
-            "stderr に何も出さない",
+            "stderr へ何も出さない",
         ):
             with self.subTest(literal=literal):
                 self.assertIn(literal, self.body)
@@ -1510,43 +1476,43 @@ class RunnerAgentContractTest(unittest.TestCase):
             with self.subTest(literal=literal):
                 self.assertIn(literal, self.body)
 
-    def test_background_move_is_collected_from_the_result_file(self) -> None:
+    def test_background_move_is_collected_from_the_output_file(self) -> None:
         for literal in (
             "background へ移した",
+            "Output is being written to: <path>",
             WAIT_COMMAND,
             "170000",
             "14 回",
-            "`exit=<終了コード>`",
             "待っている間は report を返さず、turn を終えない",
             "wrapper を起動し直さない",
             "agy がまだ実行中の可能性",
+            "この行は wrapper の出力に数えない",
         ):
             with self.subTest(literal=literal):
                 self.assertIn(literal, self.body)
         self.assertNotIn("結果を回収せず", self.body)
 
-    def test_wait_command_reports_whether_the_result_exists(self) -> None:
+    def test_wait_command_reports_the_state_of_the_run(self) -> None:
+        cases = {
+            "missing": None,
+            "running": f"Status: pass\nmentions {EXIT_LINE_PREFIX}0\n",
+            "finished": f"Status: pass\n{EXIT_LINE_PREFIX}0\n\n[exited with code 0]\n",
+        }
         with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            request = directory / "request.md"
-            result_file = directory / "request.md.result"
-            command = WAIT_COMMAND.replace(
-                "<request file の絶対 path>", str(request)
-            ).replace("150", "1").replace(
-                "sleep 5", "sleep 1"
-            )
-            for expected in ("running", "finished"):
+            for expected, content in cases.items():
                 with self.subTest(expected=expected):
+                    output = Path(temporary) / f"{expected} run.output"
+                    if content is not None:
+                        output.write_text(content, encoding="utf-8")
+                    command = WAIT_COMMAND.replace(OUTPUT_PLACEHOLDER, str(output))
                     completed = subprocess.run(
-                        [str(BASH), "-c", command],
-                        cwd=directory,
+                        [str(BASH), "-c", command.replace("150", "1")],
                         stdout=subprocess.PIPE,
                         encoding="utf-8",
                         check=True,
                         timeout=30,
                     )
                     self.assertEqual(expected, completed.stdout.strip())
-                result_file.write_text("exit=0\n", encoding="utf-8")
 
     def test_exit_code_to_failure_class_table(self) -> None:
         for exit_code, failure_class in FAILURE_CLASS_BY_EXIT.items():

@@ -81,17 +81,6 @@ PENDING_RECORD = ".claude-pre-merge-antigravity-reviewed.pending"
 FINAL_RECORD = ".claude-pre-merge-antigravity-reviewed"
 # 文書だけの PR で、wrapper が agy を起動せずに stdout に出す 1 行。
 SKIPPED_OUTPUT = "Review skipped: text-only changes"
-# wrapper が終了するときに git-dir 直下に書く、終了コードと回答のファイル。
-RESULT_FILE = ".claude-pre-merge-antigravity-result"
-# Bash が background に移されたときに、runner が結果を待つコマンド。1 回の長さは、background
-# subagent の Bash が background へ移される 180 秒より短くする。
-WAIT_COMMAND = (
-    'RESULT="$(git rev-parse --absolute-git-dir)/.claude-pre-merge-antigravity-result"; '
-    "end=$((SECONDS + 150)); until grep -q '^exit=' \"$RESULT\" 2>/dev/null "
-    '|| [ "$SECONDS" -ge "$end" ]; do sleep 5; done; '
-    "if grep -q '^exit=' \"$RESULT\" 2>/dev/null; "
-    'then echo "finished"; else echo "running"; fi'
-)
 # 既存の wrapper 検出 gate が Bash の command と照合する文字列。この plugin の wrapper の
 # 名前と runner の command は、これらを部分文字列として含まない。
 GATE_MATCH_STRINGS = (
@@ -200,6 +189,19 @@ REPORT_FINDING_LINES = (
     "- Verification: verified | partially-verified | unverified",
     "- Fix direction: <conceptual remediation>",
     "- Disposition: must-fix-before-merge | may-defer",
+)
+
+# wrapper が終了時に stderr へ出す行。runner はこの行で、background に移された実行の終了を知る。
+EXIT_LINE_PREFIX = "antigravity-wrapper-exit="
+# Bash が background に移されたときに、runner が終了を待つコマンド。1 回の長さは、background
+# subagent の Bash が background へ移される 180 秒より短くする。
+OUTPUT_PLACEHOLDER = "<出力ファイルの絶対 path>"
+WAIT_COMMAND = (
+    'OUTPUT="<出力ファイルの絶対 path>"; end=$((SECONDS + 150)); until grep -q \'^antigravity-w'
+    'rapper-exit=\' "$OUTPUT" 2>/dev/null || [ ! -e "$OUTPUT" ] || [ "$SECONDS" -ge "$'
+    'end" ]; do sleep 5; done; if [ ! -e "$OUTPUT" ]; then echo "missing"; elif grep '
+    '-q \'^antigravity-wrapper-exit=\' "$OUTPUT"; then echo "finished"; else echo "runn'
+    'ing"; fi'
 )
 
 # wrapper の終了コードと、runner が report に書く Failure class の対応。
@@ -330,12 +332,6 @@ if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
   printf 'inside\n' > "$record_dir/cwd-git"
 else
   printf 'outside\n' > "$record_dir/cwd-git"
-fi
-if [ -n "${FAKE_AGY_OBSERVE:-}" ]; then
-  cat "$FAKE_AGY_OBSERVE" > "$FAKE_AGY_OBSERVED"
-fi
-if [ -n "${FAKE_AGY_REPLACE:-}" ]; then
-  printf '%s' "$FAKE_AGY_REPLACE_WITH" > "$FAKE_AGY_REPLACE"
 fi
 if [ -n "${FAKE_AGY_TERMINATE_PARENT:-}" ]; then
   kill -TERM "$PPID"
@@ -665,7 +661,7 @@ class WrapperHarness(unittest.TestCase):
             "FAKE_GH_EXIT": str(gh_exit),
         }
         fake_env.update(extra_env or {})
-        return subprocess.run(
+        result = subprocess.run(
             [BASH, str(WRAPPER), *(args or [])],
             cwd=str(cwd or self.repo),
             env=self.wrapper_environment(
@@ -681,6 +677,12 @@ class WrapperHarness(unittest.TestCase):
             check=False,
             timeout=60,
         )
+        # どの経路で終わっても、終了の行が stderr の最後に 1 つだけある。
+        lines = result.stderr.splitlines(keepends=True)
+        self.assertEqual(f"{EXIT_LINE_PREFIX}{result.returncode}\n", lines[-1:][0])
+        result.stderr = "".join(lines[:-1])
+        self.assertNotIn(EXIT_LINE_PREFIX, result.stderr)
+        return result
 
     def invocation_count(self, name: str) -> int:
         invocations = self.records / name
@@ -1678,8 +1680,7 @@ class WrapperWorkspaceGuardTest(WrapperHarness):
         self.assert_succeeded(result, "Status: pass")
         after = directory_digest(self.repo / ".git")
         after.pop(PENDING_RECORD, None)
-        after.pop(RESULT_FILE, None)
-        self.assertEqual(before, after, "仮の記録と結果のほかは .git を変えない")
+        self.assertEqual(before, after, "仮の記録のほかは .git を変えない")
         self.assertEqual("", self.git("status", "--porcelain"))
 
     def test_every_git_call_disables_fsmonitor_hooks_and_optional_locks(self) -> None:
@@ -1732,9 +1733,9 @@ class WrapperReviewRecordTest(WrapperHarness):
         self.assert_succeeded(self.run_wrapper(), "Status: pass")
         self.assertFalse(self.final.exists(), "昇格は hook が行う")
         self.assertEqual(
-            sorted([self.pending.name, RESULT_FILE]),
+            [self.pending.name],
             sorted(path.name for path in (self.repo / ".git").glob(".claude-*")),
-            "仮の記録と結果だけを残し、一時ファイルを残さない",
+            "仮の記録だけを残し、一時ファイルを残さない",
         )
         head = self.git("rev-parse", "HEAD").strip()
         self.assertEqual(f"pr={PR_NUMBER}\nhead={head}\n", read_text(self.pending))
@@ -1781,67 +1782,12 @@ class WrapperReviewRecordTest(WrapperHarness):
         self.assert_failed(self.run_wrapper(), 1, agy_invoked=False)
 
 
-class WrapperResultFileTest(WrapperHarness):
-    """終了コードと回答を git-dir 直下のファイルに残し、background に移されても読めるようにする。"""
+class WrapperTerminationTest(WrapperHarness):
+    """signal で終わる場合も、終了の行を stderr に出す。"""
 
-    def setUp(self) -> None:
-        super().setUp()
-        self.result_file = self.repo / ".git" / RESULT_FILE
-
-    def assert_failure_recorded(
-        self, exit_code: int, result: subprocess.CompletedProcess[str]
-    ) -> None:
-        reason = result.stderr.split("] ", 1)[1]
-        self.assertEqual(f"exit={exit_code}\n{reason}", read_text(self.result_file))
-
-    def test_success_writes_the_exit_code_and_the_response(self) -> None:
-        self.result_file.write_text("exit=4\n", encoding="utf-8")
-        response = "Status: findings\n\n## Finding 1\n\n- Severity: P2"
-        result = self.run_wrapper(agy_stdout=success_payload(response))
-        self.assert_succeeded(result, response)
-        self.assertEqual(f"exit=0\n{result.stdout}", read_text(self.result_file))
-
-    def test_failure_writes_the_exit_code_and_the_reason(self) -> None:
-        result = self.run_wrapper(agy_exit=3)
-        self.assert_failed(result, 4, agy_invoked=True)
-        self.assert_failure_recorded(4, result)
-
-    def test_failure_before_agy_writes_the_exit_code(self) -> None:
-        self.result_file.write_text("exit=0\nStatus: pass\n", encoding="utf-8")
-        result = self.run_wrapper(gh_exit=1)
-        self.assert_failed(result, 7, agy_invoked=False)
-        self.assert_failure_recorded(7, result)
-
-    def test_result_has_no_exit_code_while_agy_is_running(self) -> None:
-        self.result_file.write_text("exit=0\nStatus: pass\n", encoding="utf-8")
-        observed = self.base / "observed"
-        result = self.run_wrapper(
-            extra_env={
-                "FAKE_AGY_OBSERVE": str(self.result_file),
-                "FAKE_AGY_OBSERVED": str(observed),
-            }
-        )
-        self.assert_succeeded(result, "Status: pass")
-        self.assertRegex(read_text(observed), r"\Arunning=[0-9-]+\n\Z")
-
-    def test_superseded_run_writes_neither_result_nor_record(self) -> None:
-        for newer in ("running=other-run\n", "exit=0\nStatus: pass\n", ""):
-            with self.subTest(newer=newer):
-                (self.records / "invocations").unlink(missing_ok=True)
-                result = self.run_wrapper(
-                    extra_env={
-                        "FAKE_AGY_REPLACE": str(self.result_file),
-                        "FAKE_AGY_REPLACE_WITH": newer,
-                    }
-                )
-                self.assert_failed(result, 1, agy_invoked=True)
-                self.assertEqual(newer, read_text(self.result_file))
-                self.assertFalse((self.repo / ".git" / PENDING_RECORD).exists())
-
-    def test_termination_signal_writes_the_exit_code(self) -> None:
+    def test_termination_signal(self) -> None:
         result = self.run_wrapper(extra_env={"FAKE_AGY_TERMINATE_PARENT": "1"})
         self.assertEqual(143, result.returncode, result.stderr)
-        self.assertEqual("exit=143\n", read_text(self.result_file))
 
 
 class WrapperTextOnlyChangesTest(WrapperHarness):
@@ -1859,15 +1805,7 @@ class WrapperTextOnlyChangesTest(WrapperHarness):
         self.assertEqual(f"{SKIPPED_OUTPUT}\n", result.stdout)
         self.assertEqual("", result.stderr)
         self.assertEqual(0, self.agy_invocation_count(), "agy を起動しない")
-        self.assertEqual(
-            [RESULT_FILE],
-            [path.name for path in (self.repo / ".git").glob(".claude-*")],
-            "記録は書かず、結果だけを書く",
-        )
-        self.assertEqual(
-            f"exit=0\n{SKIPPED_OUTPUT}\n",
-            read_text(self.repo / ".git" / RESULT_FILE),
-        )
+        self.assertEqual([], list((self.repo / ".git").glob(".claude-*")))
         self.assert_wrapper_tmpdir_is_empty()
 
     def test_text_only_changes_are_skipped(self) -> None:
@@ -2023,42 +1961,43 @@ class ReviewerAgentContractTest(unittest.TestCase):
             with self.subTest(literal=literal):
                 self.assertIn(literal, self.body)
 
-    def test_background_move_is_collected_from_the_result_file(self) -> None:
+    def test_background_move_is_collected_from_the_output_file(self) -> None:
         for literal in (
             "background へ移した",
+            "Output is being written to: <path>",
             WAIT_COMMAND,
             "170000",
             "14 回",
-            "`exit=<終了コード>`",
             "待っている間は report を返さず、turn を終えない",
             "wrapper を起動し直さない",
             "agy がまだ実行中の可能性",
+            "この行は wrapper の出力に数えない",
         ):
             with self.subTest(literal=literal):
                 self.assertIn(literal, self.body)
         self.assertNotIn("結果を回収せず", self.body)
 
-    def test_wait_command_reports_whether_the_result_exists(self) -> None:
+    def test_wait_command_reports_the_state_of_the_run(self) -> None:
+        cases = {
+            "missing": None,
+            "running": f"Status: pass\nmentions {EXIT_LINE_PREFIX}0\n",
+            "finished": f"Status: pass\n{EXIT_LINE_PREFIX}0\n\n[exited with code 0]\n",
+        }
         with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            run_git(directory, directory, "init", "--quiet")
-            result_file = directory / ".git" / RESULT_FILE
-            result_file.write_text("running=1-2-3\n", encoding="utf-8")
-            command = WAIT_COMMAND.replace("150", "1").replace(
-                "sleep 5", "sleep 1"
-            )
-            for expected in ("running", "finished"):
+            for expected, content in cases.items():
                 with self.subTest(expected=expected):
+                    output = Path(temporary) / f"{expected} run.output"
+                    if content is not None:
+                        output.write_text(content, encoding="utf-8")
+                    command = WAIT_COMMAND.replace(OUTPUT_PLACEHOLDER, str(output))
                     completed = subprocess.run(
-                        [str(BASH), "-c", command],
-                        cwd=directory,
+                        [str(BASH), "-c", command.replace("150", "1")],
                         stdout=subprocess.PIPE,
                         encoding="utf-8",
                         check=True,
                         timeout=30,
                     )
                     self.assertEqual(expected, completed.stdout.strip())
-                result_file.write_text("exit=0\n", encoding="utf-8")
 
     def test_status_derivation(self) -> None:
         for literal in (
@@ -2191,9 +2130,6 @@ class WrapperScriptStaticTest(unittest.TestCase):
             "-c core.hooksPath=/dev/null",
             LOG_PREFIX,
             PENDING_RECORD,
-            RESULT_FILE,
-            "exit=<終了コード>",
-            "running=<実行の識別子>",
             SKIPPED_OUTPUT,
             "stdout",
             "stderr",

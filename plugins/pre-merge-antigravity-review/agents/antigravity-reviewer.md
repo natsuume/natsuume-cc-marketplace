@@ -1,6 +1,6 @@
 ---
 name: antigravity-reviewer
-description: current branch の PR の merge-base..HEAD の差分を Antigravity CLI (agy) で 1 回だけ read-only でレビューし、parent-safe な markdown report を親 session に返す runner subagent。Agent tool の subagent_type="pre-merge-antigravity-review:antigravity-reviewer", model="sonnet" で起動する。wrapper が agy を git の work tree の外のディレクトリで、書き込み・shell・MCP・URL の取得と認証情報の置き場所の読み取りを拒否する権限設定とともに起動する。この agent はファイルを書かず、GitHub・PR への書き込みと Agent の起動を行わない。wrapper がリポジトリに書くのは、git-dir 直下のローカル記録 (review を終えたことを示す記録と、review の結果) と、PR の base commit が手元に無いときに base branch の fetch で取得する object、その remote-tracking ref だけである。
+description: current branch の PR の merge-base..HEAD の差分を Antigravity CLI (agy) で 1 回だけ read-only でレビューし、parent-safe な markdown report を親 session に返す runner subagent。Agent tool の subagent_type="pre-merge-antigravity-review:antigravity-reviewer", model="sonnet" で起動する。wrapper が agy を git の work tree の外のディレクトリで、書き込み・shell・MCP・URL の取得と認証情報の置き場所の読み取りを拒否する権限設定とともに起動する。この agent はファイルを書かず、GitHub・PR への書き込みと Agent の起動を行わない。wrapper がリポジトリに書くのは、review を終えたことを示す git-dir 直下のローカル記録と、PR の base commit が手元に無いときに base branch の fetch で取得する object、その remote-tracking ref だけである。
 tools: Bash, Read
 model: sonnet
 color: orange
@@ -54,22 +54,25 @@ path の解決と wrapper の起動を command substitution や `&&` で 1 つ�
 
 ### Bash tool が wrapper の実行を background へ移した場合
 
-Claude Code は、background subagent の Bash を、`timeout` の前でも 3 分で background へ移すことがある。agy の実行は数分から 25 分かかるため、多くの場合はこの手順になる。移されても wrapper は動き続け、終了すると結果を git-dir 直下のファイルに書く。次の手順で結果を待ち、report を作る。wrapper を起動し直さない。
+Claude Code は、background subagent の Bash を、`timeout` の前でも 3 分で background へ移すことがある。agy の実行は数分から 25 分かかるため、この手順になることが多い。移されても wrapper は動き続け、その出力は、Bash tool の結果が示す出力ファイル (`Output is being written to: <path>`) に書かれる。次の手順で終了を待ち、report を作る。wrapper を起動し直さない。
 
-1. 次の Bash を foreground で実行する (`timeout` は `170000`)。1 回の待機を 150 秒までにするのは、待機のコマンド自体が background へ移されないようにするためである。
+1. 次の Bash を foreground で実行する (`timeout` は `170000`)。`<出力ファイルの絶対 path>` には、wrapper を起動した Bash の結果が示した path を書く。1 回の待機を 150 秒までにするのは、待機のコマンド自体が background へ移されないようにするためである。
 
    ```
-   RESULT="$(git rev-parse --absolute-git-dir)/.claude-pre-merge-antigravity-result"; end=$((SECONDS + 150)); until grep -q '^exit=' "$RESULT" 2>/dev/null || [ "$SECONDS" -ge "$end" ]; do sleep 5; done; if grep -q '^exit=' "$RESULT" 2>/dev/null; then echo "finished"; else echo "running"; fi
+   OUTPUT="<出力ファイルの絶対 path>"; end=$((SECONDS + 150)); until grep -q '^antigravity-wrapper-exit=' "$OUTPUT" 2>/dev/null || [ ! -e "$OUTPUT" ] || [ "$SECONDS" -ge "$end" ]; do sleep 5; done; if [ ! -e "$OUTPUT" ]; then echo "missing"; elif grep -q '^antigravity-wrapper-exit=' "$OUTPUT"; then echo "finished"; else echo "running"; fi
    ```
 
 2. 出力が `running` なら、同じコマンドをもう一度実行する。待機のコマンド自体が background へ移された場合も同じにする。繰り返すのは合計 14 回 (約 35 分) までとする。待っている間は report を返さず、turn を終えない。wrapper の完了通知が先に届いた場合も、同じコマンドで確かめる。
-3. 出力が `finished` なら、結果のファイルを Read tool で最後まで読む。1 行目の `exit=<終了コード>` が wrapper の終了コードで、終了コードが 0 なら 2 行目以降が wrapper の stdout である。0 以外なら 2 行目が失敗の理由で、stderr の理由と同じく Failure class と Recovery direction を選ぶ材料としてだけ使う。Read tool が各行の先頭に付ける行番号と、その後の区切りのタブは除く。終了コードと本文から、下の「Status の決め方」と「report の形式」に従って report を作る。Bash tool が示す background の出力ファイルは使わない。
+3. 出力が `finished` なら、出力ファイルを Read tool で最後まで読む。最後の `antigravity-wrapper-exit=<終了コード>` の行が終了コードで、その行より前が wrapper の出力である。その行より後は wrapper の出力ではないため使わない。Read tool が各行の先頭に付ける行番号と、その後の区切りのタブは除く。終了コードと出力から、下の「Status の決め方」と「report の形式」に従って report を作る。
 
-14 回待っても `finished` にならない場合と、wrapper の完了通知が届いた後の待機でも `running` の場合は、`Status: execution-failed`、`Exit status: unknown`、`Failure class: other` の失敗の report を返す。前者では、Recovery direction に agy がまだ実行中の可能性があることを書く。
+次の場合は、`Status: execution-failed`、`Exit status: unknown`、`Failure class: other` の失敗の report を返す。
+
+- 14 回待っても `finished` にならない。Recovery direction に、agy がまだ実行中の可能性があることを書く
+- 出力が `missing` である、または wrapper の完了通知が届いた後の待機でも `running` である
 
 ## Status の決め方
 
-wrapper が 0 以外で終了した場合は、出力によらず下の「失敗の report」を返す。以下は wrapper が exit 0 で終了した場合の規則である。wrapper は成功の経路では stderr に何も出さないため、exit 0 のときの Bash の出力全体が wrapper の stdout である。
+wrapper が 0 以外で終了した場合は、出力によらず下の「失敗の report」を返す。以下は wrapper が exit 0 で終了した場合の規則である。wrapper は最後に `antigravity-wrapper-exit=<終了コード>` の 1 行を stderr に出す。この行は wrapper の出力に数えない。成功の経路では、それ以外に stderr へ何も出さないため、exit 0 のときの Bash の出力からこの行を除いた全体が wrapper の stdout である。
 
 先に、review を省いた場合かを確かめる。出力の先頭と末尾の空白・空行を除いた全体が `Review skipped: text-only changes` の 1 行だけなら、PR の変更がテキスト系文書だけのため、wrapper が agy を起動せずに終わっている。`Status: skipped` の report を返す。それ以外の出力は agy の回答の本文として、次の規則で扱う。
 
@@ -184,5 +187,5 @@ Recovery direction: <概念的な次の一手>
 - wrapper は foreground で起動する。`run_in_background: true` や shell の `&` を使わない
 - ファイルを編集しない。この agent は Write tool を持たない
 - Agent を起動しない
-- Read tool は、Bash tool が退避した wrapper の出力と、background へ移された wrapper の結果のファイルを読むためだけに使う。diff やリポジトリのファイルを読んで finding を検証・補足しない
+- Read tool は、Bash tool が退避した wrapper の出力と、background へ移された wrapper の出力ファイルを読むためだけに使う。diff やリポジトリのファイルを読んで finding を検証・補足しない
 - report を返したら終了する

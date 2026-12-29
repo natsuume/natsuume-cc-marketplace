@@ -45,8 +45,6 @@
 #   4. Status が有効で、launch の HEAD・現在の HEAD・pending の head が一致し、pending が symlink で
 #      ない通常ファイルで 2 行の形式を満たすときだけ、pending を final に rename する。それ以外は
 #      pending を消す
-#   wrapper が書いた結果のファイルには触れない。起動し直した review の結果を、前の subagent の
-#   終了が、読まれる前に消さないようにするため
 # - PostToolUseFailure (Agent / Task): 起動自体の失敗。pending を消す
 #
 # どの経路でも、昇格済みの final には触れない。git や jq が使えないなどの環境の失敗では何もせず

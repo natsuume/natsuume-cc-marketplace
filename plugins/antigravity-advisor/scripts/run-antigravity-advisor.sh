@@ -15,7 +15,6 @@
 # - ちょうど 1 つ。相談 request を書いたファイルのパス
 # - 引数のパスそのものが symlink でなく、存在する通常ファイルで、空 (0 byte) でないこと。
 #   親ディレクトリの経路に含まれる symlink (macOS の /var -> /private/var 等) は問わない
-# - パスに `.result` を付けたファイルがまだ無いこと (「結果のファイル」を参照)
 # - 違反は exit 2
 #
 # ## 環境変数
@@ -129,24 +128,14 @@
 #
 # - stdout: exit 0 のときだけ `.response` の本文を出す。それ以外の内容は出さない。
 #   0 以外で終了するときは stdout に何も出さない
-# - stderr: 成功の経路では何も出さない。失敗のときだけ、理由を日本語で出す。agy の
+# - stderr: 成功の経路では、次の終了の行のほかは何も出さない。失敗のときだけ、理由を日本語で出す。agy の
 #   stderr はそのまま流さず、agy が失敗したときに終了コードと先頭の 1 行 (200 文字まで、
 #   制御文字を除く) だけを要約として出す
-#
-# ## 結果のファイル
-#
-# request のファイルの path に `.result` を付けた path に、終了するときに結果を書く。1 行目が
-# `exit=<終了コード>` で、終了コードが 0 なら 2 行目以降に stdout に出したものと同じ内容が続く。
-# 0 以外なら、2 行目に stderr に出した失敗の理由を書く (signal で終わった場合は理由が無い)。
-#
-# Claude Code は、background subagent の foreground の Bash を、timeout の前でも 3 分で background
-# へ移すことがある。その場合も runner が終了を知って結果を読めるようにするためのファイルである。
-#
-# - 起動時に同じ名前のファイルがあれば、消さずに exit 2 で終わる。実行中に作られた場合も上書き
-#   しない
-# - 同じディレクトリの一時ファイルから rename して置く。ファイルがあれば内容は書き終わっている
-# - 引数の検査で失敗した場合と、SIGKILL などで EXIT trap が動かずに終わった場合は書かない
-# - 結果の書き込みに失敗しても終了コードは変えない
+# - 終了の行: 成功・失敗のどちらでも、最後に `antigravity-wrapper-exit=<終了コード>` の 1 行を
+#   stderr に出す。Claude Code は background subagent の Bash を timeout の前でも 3 分で background
+#   へ移すことがあり、その場合の出力は、実行ごとのファイルに stdout と stderr を合わせて書かれる。
+#   runner はこの行で、wrapper が終わったことと終了コードを知る。SIGKILL などで EXIT trap が
+#   動かなかった場合は出ない
 #
 # ## 制約
 #
@@ -174,16 +163,12 @@ repository_root=""
 git_directory=""
 git_common_directory=""
 object_directory=""
-result_file=""
-result_file_temporary=""
-failure_reason=""
 
 log() {
   printf '%s %s\n' "$LOG_PREFIX" "$1" >&2
 }
 
 fail() {
-  failure_reason=$2
   log "$2"
   exit "$1"
 }
@@ -197,29 +182,11 @@ remove_temporary_directories() {
   fi
 }
 
-# 終了コードと、stdout に出した本文か失敗の理由を結果のファイルに書く。書けなくても終了コードは変えない。
-# $1: 終了コード
-write_result() {
-  [ -n "$result_file" ] || return 0
-  result_file_temporary=$(mktemp "$result_file.XXXXXX" 2> /dev/null) || return 0
-  if {
-    printf 'exit=%s\n' "$1"
-    if [ "$1" -eq 0 ]; then
-      cat "$state_directory/response"
-    elif [ -n "$failure_reason" ]; then
-      printf '%s\n' "$failure_reason"
-    fi
-  } > "$result_file_temporary" 2> /dev/null; then
-    mv -n "$result_file_temporary" "$result_file" 2> /dev/null
-  fi
-  rm -f "$result_file_temporary"
-}
-
-# EXIT trap。結果の本文は一時ディレクトリにあるため、削除する前に書く。
+# EXIT trap。一時ファイルを消してから終了の行を出す。
 # $1: 終了コード
 finish() {
-  write_result "$1"
   remove_temporary_directories
+  printf 'antigravity-wrapper-exit=%s\n' "$1" >&2
 }
 
 # wrapper が実行する git コマンドの共通形。index の更新・fsmonitor のコマンド・split index
@@ -547,12 +514,6 @@ fi
 if [ ! -s "$request_file" ]; then
   fail 2 "相談 request のファイルが空です: $request_file"
 fi
-
-# --- 結果のファイル ---
-if [ -e "$request_file.result" ] || [ -L "$request_file.result" ]; then
-  fail 2 "結果のファイルと同じ名前のファイルが既にあります: $request_file.result"
-fi
-result_file="$request_file.result"
 
 # --- 必要なコマンド ---
 if ! command -v agy > /dev/null 2>&1; then

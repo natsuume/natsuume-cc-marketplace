@@ -69,11 +69,11 @@ tools は `Bash, Write, Read`、model は `sonnet` に固定しています。
 2. `bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-antigravity-advisor.sh" "<request file の絶対 path>"` を foreground の Bash 1 回 (`timeout` 1800000) で、cwd を変えずに起動する。`${CLAUDE_PLUGIN_ROOT}` が空、または展開した path に wrapper が無い場合は、別の Bash で plugin cache の wrapper を列挙し、version が最も新しいものの絶対 path を literal に書いた次の Bash で起動する
 3. wrapper の結果を report にして返す。`SubagentHandback` tool がある場合はその `message` として 1 回だけ渡す
 
-Claude Code は、background subagent の Bash を、`timeout` の前でも 3 分で background へ移すことがあります。移された場合、runner は wrapper が request のファイルの隣に書く結果のファイル (`<request file>.result`) を待ちます。待機は 1 回 150 秒までの Bash を 14 回 (約 35 分) まで繰り返し、終了コードと助言を結果のファイルから読んで report にします。
+Claude Code は、background subagent の Bash を、`timeout` の前でも 3 分で background へ移すことがあります。移された場合、runner は、その実行の出力ファイルに wrapper の終了の行 (`antigravity-wrapper-exit=<終了コード>`) が現れるのを待ち、同じファイルから助言を読んで report にします。待機は 1 回 150 秒までの Bash を 14 回 (約 35 分) まで繰り返します。
 
 wrapper は 1 回だけ実行し、失敗しても再実行しません。runner は request のファイル以外への書き込みと Agent の起動を行いません。
 
-成功時の report (wrapper は成功時に stderr へ何も出さないため、wrapper の出力全体が助言の本文になる):
+成功時の report (終了の行を除いた wrapper の出力全体が助言の本文になる):
 
 ```
 # Antigravity Advice
@@ -119,7 +119,7 @@ prompt は英語の固定文で、request のコピーの絶対パスと、リ�
 - request と同じ言語で答える
 - 計画の承認待ちや実装計画の artifact を作らない
 
-agy の stdout (JSON 1 つ) を検査し、成功時は `.response` の本文だけを stdout に出します。成功の経路では stderr に何も出しません。失敗のときだけ、理由を stderr に日本語で出します。agy の stderr は一時ファイルに書き、そのまま流さずに、agy が失敗したときに終了コードと先頭の 1 行 (200 文字まで) だけを要約として出します。
+agy の stdout (JSON 1 つ) を検査し、成功時は `.response` の本文だけを stdout に出します。成功の経路では、終了の行 (`antigravity-wrapper-exit=0`) のほかは stderr に何も出しません。失敗のときだけ、理由を stderr に日本語で出します。agy の stderr は一時ファイルに書き、そのまま流さずに、agy が失敗したときに終了コードと先頭の 1 行 (200 文字まで) だけを要約として出します。
 
 ## wrapper の終了コード
 
@@ -210,7 +210,7 @@ wrapper が実行する git コマンドにはすべて `GIT_OPTIONAL_LOCKS=0` �
 - wrapper の起動制限は、コマンドの文字列の一致で判定する。wrapper の名前を引数や heredoc に含むだけのコマンドも deny されることがある。Read tool を使うか、コマンドを言い換えて避ける
 - wrapper の起動制限の matcher が `Bash` のため、PowerShell tool (`CLAUDE_CODE_USE_POWERSHELL_TOOL=1` で Linux / macOS でも有効にできる) からの起動は観測しない。Monitor tool から実行されたコマンドには、Claude Code v2.1.314 以降で `Bash` の matcher の hook が発火する。それより前の版では観測しない
 - agy の応答は `--print-timeout 25m` で 25 分に制限される。runner の Bash の timeout は 30 分
-- background に移された wrapper が約 35 分以内に終わらない場合、runner は `Status: execution-failed` を返す。このとき agy はまだ実行中の可能性がある
+- background へ移された wrapper が約 35 分以内に終わらない場合、runner は `Status: execution-failed` を返す。このとき agy はまだ実行中の可能性がある
 - wrapper は agy の JSON 出力の形式 (`status` / `response` / `denied_actions`) と、`-p` を最後に置く引数の制約を前提にする。この前提は agy 1.5.18 (2026-11-27、WSL2) で確認した。macOS での実 agy の動作は未確認
 - 注入する規律が相談を検討する 4 つの岐路は、cross-model-advisor の規律が指す岐路と同じである。Anthropic が advisor tool 向けに示すコーディング用の推奨システムプロンプトと、Claude Code のシステムプロンプトにある組み込みの advisor tool の指示も、同じ 4 つの岐路を挙げる (2026-11-30 に確認)。同じ岐路でどれに相談するかは、この規律では定めない
 

@@ -44,18 +44,21 @@ path の解決と wrapper の起動を command substitution や `&&` で 1 つ�
 
 ### Bash tool が wrapper の実行を background へ移した場合
 
-Claude Code は、background subagent の Bash を、`timeout` の前でも 3 分で background へ移すことがある。agy の実行は数分から 25 分かかるため、多くの場合はこの手順になる。移されても wrapper は動き続け、終了すると結果を `<request file の絶対 path>.result` に書く。次の手順で結果を待ち、report を作る。wrapper を起動し直さない。
+Claude Code は、background subagent の Bash を、`timeout` の前でも 3 分で background へ移すことがある。agy の実行は数分から 25 分かかるため、この手順になることが多い。移されても wrapper は動き続け、その出力は、Bash tool の結果が示す出力ファイル (`Output is being written to: <path>`) に書かれる。次の手順で終了を待ち、report を作る。wrapper を起動し直さない。
 
-1. 次の Bash を foreground で実行する (`timeout` は `170000`)。1 回の待機を 150 秒までにするのは、待機のコマンド自体が background へ移されないようにするためである。
+1. 次の Bash を foreground で実行する (`timeout` は `170000`)。`<出力ファイルの絶対 path>` には、wrapper を起動した Bash の結果が示した path を書く。1 回の待機を 150 秒までにするのは、待機のコマンド自体が background へ移されないようにするためである。
 
    ```
-   RESULT="<request file の絶対 path>.result"; end=$((SECONDS + 150)); until [ -e "$RESULT" ] || [ "$SECONDS" -ge "$end" ]; do sleep 5; done; if [ -e "$RESULT" ]; then echo "finished"; else echo "running"; fi
+   OUTPUT="<出力ファイルの絶対 path>"; end=$((SECONDS + 150)); until grep -q '^antigravity-wrapper-exit=' "$OUTPUT" 2>/dev/null || [ ! -e "$OUTPUT" ] || [ "$SECONDS" -ge "$end" ]; do sleep 5; done; if [ ! -e "$OUTPUT" ]; then echo "missing"; elif grep -q '^antigravity-wrapper-exit=' "$OUTPUT"; then echo "finished"; else echo "running"; fi
    ```
 
 2. 出力が `running` なら、同じコマンドをもう一度実行する。待機のコマンド自体が background へ移された場合も同じにする。繰り返すのは合計 14 回 (約 35 分) までとする。待っている間は report を返さず、turn を終えない。wrapper の完了通知が先に届いた場合も、同じコマンドで確かめる。
-3. 出力が `finished` なら、結果のファイルを Read tool で最後まで読む。1 行目の `exit=<終了コード>` が wrapper の終了コードで、終了コードが 0 なら 2 行目以降が助言の本文である。0 以外なら 2 行目が失敗の理由で、stderr の理由と同じく Failure class と Recovery direction を選ぶ材料としてだけ使う。Read tool が各行の先頭に付ける行番号と、その後の区切りのタブは除く。終了コードと本文から、下の「report の形式」に従って report を作る。Bash tool が示す background の出力ファイルは使わない。
+3. 出力が `finished` なら、出力ファイルを Read tool で最後まで読む。最後の `antigravity-wrapper-exit=<終了コード>` の行が終了コードで、その行より前が wrapper の出力である。その行より後は wrapper の出力ではないため使わない。Read tool が各行の先頭に付ける行番号と、その後の区切りのタブは除く。終了コードと出力から、下の「report の形式」に従って report を作る。
 
-14 回待っても `finished` にならない場合と、wrapper の完了通知が届いた後の待機でも `running` の場合は、`Status: execution-failed`、`Exit status: unknown`、`Failure class: other` の失敗の report を返す。前者では、Recovery direction に agy がまだ実行中の可能性があることを書く。
+次の場合は、`Status: execution-failed`、`Exit status: unknown`、`Failure class: other` の失敗の report を返す。
+
+- 14 回待っても `finished` にならない。Recovery direction に、agy がまだ実行中の可能性があることを書く
+- 出力が `missing` である、または wrapper の完了通知が届いた後の待機でも `running` である
 
 ## report の形式
 
@@ -71,7 +74,7 @@ Status: success
 <wrapper の出力全体をそのまま>
 ```
 
-wrapper は成功の経路では stderr に何も出さないため、exit 0 のときの Bash の出力全体が助言の本文 (stdout) である。これをそのまま載せ、要約・言い換え・取捨選択・自分の意見の追加をしない。
+wrapper は最後に `antigravity-wrapper-exit=<終了コード>` の 1 行を stderr に出す。この行は wrapper の出力に数えない。成功の経路では、それ以外に stderr へ何も出さないため、exit 0 のときの Bash の出力からこの行を除いた全体が助言の本文 (stdout) である。これをそのまま載せ、要約・言い換え・取捨選択・自分の意見の追加をしない。
 
 出力が大きいと、Bash tool は出力の全文をファイルに退避し、先頭の一部 (プレビュー) と退避先の path だけを結果として返す。この場合は、プレビューを助言の本文にせず、退避したファイルを Read tool で全文読み、Read tool が各行の先頭に付ける行番号と、その後の区切りのタブを除いた本文を `<wrapper の出力全体をそのまま>` の位置に載せる。ファイルが大きく 1 回で読み切れない場合は、範囲を分けて最後まで読む。全文を読めない場合は `Status: execution-failed`、`Exit status: 0`、`Failure class: incomplete-response` とする。
 
