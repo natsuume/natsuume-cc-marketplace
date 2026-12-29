@@ -1,5 +1,5 @@
 {
-  "description": "antigravity-advisor の規律の配送経路: SessionStart で main session に、SubagentStart で全 subagent に、Antigravity への相談規律を additionalContext として注入する。",
+  "description": "antigravity-advisor の規律の配送経路: SessionStart で main session に、SubagentStart で全 subagent に、Antigravity への相談規律を additionalContext として注入する。PreToolUse (Bash) で、相談の wrapper の antigravity-advisor-runner 以外からの起動と、background での起動を deny する。",
   "hooks": {
     "SessionStart": [
       {
@@ -7,6 +7,18 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/inject-antigravity-rules.sh",
+            "args": []
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/block-bg-antigravity-advisor-wrapper.sh",
             "args": []
           }
         ]
