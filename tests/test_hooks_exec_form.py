@@ -10,7 +10,7 @@
   hook を実際に spawn して確認する
 - B. `.claude-plugin/marketplace.json` の top-level `renames` が、配布から取り下げた
   plugin 名を `null` に対応づける (利用者に削除通知が届く)
-- C. gate 系 6 plugin の README の `## 既知の制約` 節が、PowerShell tool / Monitor tool
+- C. gate 系 7 plugin の README の `## 既知の制約` 節が、PowerShell tool / Monitor tool
   経由で発行されたコマンドを gate が観測しないことを明記する
 - D. 19 plugin の version が 4 箇所 (plugin.json / marketplace.json / 直下 README の
   一覧テーブル / plugin README の `## バージョン` 節) で一致する
@@ -81,6 +81,7 @@ EXPECTED_COMMAND_HOOKS: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] 
     "agent-discipline": AGENT_DISCIPLINE_COMMAND_HOOKS,
     "antigravity-advisor": (
         ("SessionStart", script_path("inject-antigravity-rules.sh"), ()),
+        ("PreToolUse", script_path("block-bg-antigravity-advisor-wrapper.sh"), ()),
         ("SubagentStart", script_path("inject-antigravity-rules-subagent.sh"), ()),
     ),
     "auto-lint-check": (
@@ -205,8 +206,8 @@ EXPECTED_AGENT_HOOKS: dict[str, tuple[tuple[str, str], ...]] = {
 EXPECTED_DESCRIPTION_DIGESTS: dict[str, tuple[int, str] | None] = {
     "agent-discipline": None,
     "antigravity-advisor": (
-        134,
-        "2a912ed92c6ecd08bcdf29314809e68446e8cd8f46541897d398df888b75eb83",
+        229,
+        "f6792e50f254df147d554a381a38a5ff1fea31d7c5000a607a25e9bd345264ca",
     ),
     "auto-lint-check": (
         122,
@@ -258,6 +259,7 @@ GATE_PLUGIN_NAMES = (
     "pre-merge-cross-review",
     "pre-merge-antigravity-review",
     "cross-model-advisor",
+    "antigravity-advisor",
     "natsuume-writing",
 )
 UNOBSERVED_TOOL_KEYWORDS = (
@@ -284,7 +286,7 @@ EXPECTED_PLUGIN_VERSIONS: dict[str, str] = {
     "ui-discipline": "0.7.0",
     "natsuume-writing": "0.14.0",
     "cross-model-advisor": "6.0.2",
-    "antigravity-advisor": "0.2.0",
+    "antigravity-advisor": "0.3.0",
     "pre-merge-antigravity-review": "1.0.0",
     "rate-limit": "0.5.5",
     "antigravity-rate-limit": "0.1.2",

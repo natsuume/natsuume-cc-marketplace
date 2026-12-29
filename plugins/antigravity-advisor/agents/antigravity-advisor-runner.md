@@ -28,19 +28,19 @@ read-only は wrapper が守る。wrapper は agy を git の work tree の外�
 
 この subagent の Bash 環境で `${CLAUDE_PLUGIN_ROOT}` が空の場合や、展開した path に wrapper が存在しない場合は、手順 2 の起動が失敗する。この場合は plugin cache から wrapper を探す次の 2 段で起動し直す。これは起動する path の置き換えであり、wrapper の再実行には数えない。
 
-段 1 — 別の Bash 呼び出し (foreground) で次を実行し、cache 内の wrapper のうち version ディレクトリの semver が最も新しいものの絶対 path を表示させる。この段では wrapper を起動しない。version ディレクトリの無い配置は対象外である。
+段 1 — 別の Bash 呼び出し (foreground) で次を実行し、cache 内の wrapper の絶対 path を列挙する。この段では wrapper を起動しない。
 
 ```
-find "$HOME/.claude/plugins/cache" -path '*antigravity-advisor*/scripts/run-antigravity-advisor.sh' -type f 2>/dev/null | awk -F'antigravity-advisor/' '{split($2,p,"/");if(split(p[1],v,".")==3)printf "%06d.%06d.%06d %s\n",v[1],v[2],v[3],$0}' | sort -r | head -1 | cut -d' ' -f2-
+find "$HOME/.claude/plugins/cache" -path '*/antigravity-advisor/*/scripts/run-antigravity-advisor.sh' -type f 2>/dev/null
 ```
 
-段 2 — 段 1 が出力した絶対 path を literal に書いた Bash 呼び出し 1 回 (foreground、`timeout` は `1800000`) で起動する。
+段 2 — 段 1 の出力のうち、version ディレクトリの `<major>.<minor>.<patch>` を数値として比べて最も新しいもの (`1.10.0` は `1.9.0` より新しい) を選び、その絶対 path を literal に書いた Bash 呼び出し 1 回 (foreground、`timeout` は `1800000`) で起動する。
 
 ```
-bash "<段 1 が出力した絶対 path>" "<request file の絶対 path>"
+bash "<段 1 の出力から選んだ絶対 path>" "<request file の絶対 path>"
 ```
 
-path の解決と wrapper の起動を command substitution や `&&` で 1 つのコマンドにまとめず、path を shell 変数で受け渡さない。段 1 が何も出力しなければ wrapper を起動せず、`Exit status: unknown`、`Failure class: other` の失敗 report を返し、Recovery direction で plugin の install 状態の確認を求める。
+path の解決と wrapper の起動を command substitution や `&&` で 1 つのコマンドにまとめず、path を shell 変数で受け渡さない。wrapper の名前を含むコマンドに `|` や `&` を加えると、plugin の hook が deny する。段 1 が何も出力しなければ wrapper を起動せず、`Exit status: unknown`、`Failure class: other` の失敗 report を返し、Recovery direction で plugin の install 状態の確認を求める。
 
 ## report の形式
 

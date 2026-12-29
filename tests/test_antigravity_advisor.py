@@ -42,12 +42,15 @@ SESSION_INJECTOR = PLUGIN_DIR / "hooks" / "scripts" / "inject-antigravity-rules.
 SUBAGENT_INJECTOR = (
     PLUGIN_DIR / "hooks" / "scripts" / "inject-antigravity-rules-subagent.sh"
 )
+WRAPPER_GUARD = (
+    PLUGIN_DIR / "hooks" / "scripts" / "block-bg-antigravity-advisor-wrapper.sh"
+)
 SESSION_RULES = PLUGIN_DIR / "hooks" / "prompts" / "antigravity-rules.md"
 SUBAGENT_RULES = PLUGIN_DIR / "hooks" / "prompts" / "antigravity-rules-subagent.md"
 MARKETPLACE_JSON = ROOT / ".claude-plugin" / "marketplace.json"
 REPO_README = ROOT / "README.md"
 
-EXPECTED_VERSION = "0.2.0"
+EXPECTED_VERSION = "0.3.0"
 EXPECTED_DESCRIPTION = "Antigravity (agy) へ read-only で相談する"
 EXPECTED_KEYWORDS = {
     "antigravity",
@@ -109,13 +112,11 @@ def settings_argument(*homes: str) -> str:
 
 SETTINGS_TEMPLATE = settings_argument(HOME_PLACEHOLDER)
 
-# runner が plugin cache から wrapper の最新版を探すコマンド。
+# runner が plugin cache にある wrapper を列挙するコマンド。wrapper の起動を検査する hook が
+# pipeline を含む形を deny するため、pipeline を使わない。
 FALLBACK_LOOKUP_COMMAND = (
     'find "$HOME/.claude/plugins/cache" -path '
-    "'*antigravity-advisor*/scripts/run-antigravity-advisor.sh' -type f 2>/dev/null"
-    " | awk -F'antigravity-advisor/' '{split($2,p,\"/\");"
-    'if(split(p[1],v,".")==3)printf "%06d.%06d.%06d %s\\n",v[1],v[2],v[3],$0}\''
-    " | sort -r | head -1 | cut -d' ' -f2-"
+    "'*/antigravity-advisor/*/scripts/run-antigravity-advisor.sh' -type f 2>/dev/null"
 )
 
 # wrapper の終了コードと、runner が report に書く Failure class の対応。
@@ -1374,6 +1375,7 @@ class PluginMetadataContractTest(unittest.TestCase):
             "hooks/hooks.json",
             "hooks/scripts/inject-antigravity-rules.sh",
             "hooks/scripts/inject-antigravity-rules-subagent.sh",
+            "hooks/scripts/block-bg-antigravity-advisor-wrapper.sh",
             "hooks/prompts/antigravity-rules.md",
             "hooks/prompts/antigravity-rules-subagent.md",
         ):
@@ -1417,6 +1419,7 @@ class RunnerAgentContractTest(unittest.TestCase):
             '"<request file の絶対 path>"',
             "1800000",
             FALLBACK_LOOKUP_COMMAND,
+            "数値として比べ",
             "SubagentHandback",
         ):
             with self.subTest(literal=literal):
@@ -1611,6 +1614,101 @@ def rule_section(text: str, rule_id: str) -> str:
     return text[start:] if following == -1 else text[start:following]
 
 
+@unittest.skipUnless(shutil.which("jq"), "jq が必要")
+class WrapperGuardHookTest(unittest.TestCase):
+    """wrapper を、runner の foreground の起動に限る PreToolUse hook。"""
+
+    LAUNCH = (
+        'bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-antigravity-advisor.sh" "/tmp/request.md"'
+    )
+
+    def run_guard(
+        self,
+        command: str,
+        *,
+        agent_type: str | None = RUNNER_SUBAGENT_TYPE,
+        background: bool = False,
+        path_value: str | None = None,
+    ) -> str:
+        payload: dict = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": command, "run_in_background": background},
+        }
+        if agent_type is not None:
+            payload["agent_type"] = agent_type
+        result = subprocess.run(
+            [str(BASH), str(WRAPPER_GUARD)],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            env={"PATH": path_value or os.environ["PATH"]},
+            check=False,
+            timeout=30,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        return result.stdout
+
+    def assert_denied(self, output: str) -> None:
+        self.assertNotEqual("", output, "deny の出力が無い")
+        decision = json.loads(output)["hookSpecificOutput"]
+        self.assertEqual("PreToolUse", decision["hookEventName"])
+        self.assertEqual("deny", decision["permissionDecision"])
+
+    def test_manifest_registers_the_guard_for_bash(self) -> None:
+        groups = load_json(HOOKS_JSON)["hooks"]["PreToolUse"]
+        self.assertEqual(["Bash"], [group["matcher"] for group in groups])
+        self.assertTrue(os.access(WRAPPER_GUARD, os.X_OK))
+
+    def test_runner_may_launch_in_the_foreground(self) -> None:
+        for command in (self.LAUNCH, f"{self.LAUNCH} 2>&1"):
+            with self.subTest(command=command):
+                self.assertEqual("", self.run_guard(command))
+
+    def test_other_callers_are_denied(self) -> None:
+        for agent_type in (None, "general-purpose", f"{RUNNER_SUBAGENT_TYPE}x"):
+            with self.subTest(agent_type=agent_type):
+                output = self.run_guard(self.LAUNCH, agent_type=agent_type)
+                self.assert_denied(output)
+                self.assertIn(RUNNER_SUBAGENT_TYPE, output)
+
+    def test_background_and_pipeline_are_denied(self) -> None:
+        self.assert_denied(self.run_guard(self.LAUNCH, background=True))
+        for command in (f"{self.LAUNCH} &", f"{self.LAUNCH} | tee log"):
+            with self.subTest(command=command):
+                self.assert_denied(self.run_guard(command))
+
+    def test_line_continuation_does_not_hide_the_wrapper(self) -> None:
+        command = "bash /p/scripts/run-antigravity-\\\nadvisor.sh /tmp/request.md"
+        self.assert_denied(self.run_guard(command, agent_type=None))
+
+    def test_unrelated_commands_are_ignored(self) -> None:
+        for command in (
+            "echo hello",
+            'agy -p "/usage" --output-format json',
+            "bash /p/scripts/run-pre-merge-antigravity-review.sh",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual("", self.run_guard(command, agent_type=None))
+
+    def test_commands_in_the_runner_definition_are_allowed(self) -> None:
+        blocks = re.findall(r"```\n(.*?)```", read_text(RUNNER_AGENT), re.DOTALL)
+        commands = [
+            block.strip() for block in blocks if "run-antigravity-advisor.sh" in block
+        ]
+        self.assertGreaterEqual(len(commands), 2, "起動と、wrapper の列挙がある")
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual("", self.run_guard(command))
+
+    def test_missing_jq_is_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "cat").symlink_to(str(shutil.which("cat")))
+            self.assertEqual(
+                "", self.run_guard(self.LAUNCH, agent_type=None, path_value=directory)
+            )
+
+
 class RuleInjectionHookTest(unittest.TestCase):
     """hooks.json と 2 つの注入 script の I/O 契約。"""
 
@@ -1660,7 +1758,7 @@ class RuleInjectionHookTest(unittest.TestCase):
 
     def test_hooks_manifest_registers_both_injectors_without_matchers(self) -> None:
         hooks = load_json(HOOKS_JSON)["hooks"]
-        self.assertEqual({"SessionStart", "SubagentStart"}, set(hooks))
+        self.assertEqual({"SessionStart", "PreToolUse", "SubagentStart"}, set(hooks))
         for event, script in (
             ("SessionStart", SESSION_INJECTOR),
             ("SubagentStart", SUBAGENT_INJECTOR),
