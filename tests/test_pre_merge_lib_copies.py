@@ -1,4 +1,4 @@
-"""pre-merge-cross-review が保持する共有 lib の同一性契約。
+"""pre-merge-cross-review と pre-merge-antigravity-review が保持する共有 lib の同一性契約。
 
 pre-merge-cross-review は `codex-companion-resolver.sh` と `stale-broker-guard.mjs` と
 `text-paths.sh` の 3 つを、canonical の byte-identical なコピーとして `hooks/scripts/lib/` に
@@ -8,6 +8,9 @@ pre-merge-cross-review は `codex-companion-resolver.sh` と `stale-broker-guard
 canonical は `pre-push-review` (`plugins/pre-push-review/hooks/scripts/lib/`) で、push gate と
 同じ定義で判定するため。この 3 つ以外の lib コピーは持たない (`lib/` に置く共有 lib 以外の
 ファイルは、pre-merge 専用の `markers.sh` だけ)。
+
+pre-merge-antigravity-review は `text-paths.sh` だけを、同じ canonical のコピーとして
+`hooks/scripts/lib/` に保つ。
 
 reviewer 一式 (wrapper / subagent 定義 / hook script 群) は pre-merge 専用の
 実装であり、pre-push 系との文字列同一性契約は設けない。
@@ -27,6 +30,9 @@ PUSH_CODEX_LIB = (
 PUSH_CORE_LIB = ROOT / "plugins" / "pre-push-review" / "hooks" / "scripts" / "lib"
 MERGE_LIB = (
     ROOT / "plugins" / "pre-merge-cross-review" / "hooks" / "scripts" / "lib"
+)
+ANTIGRAVITY_MERGE_LIB = (
+    ROOT / "plugins" / "pre-merge-antigravity-review" / "hooks" / "scripts" / "lib"
 )
 
 # pre-merge-cross-review の lib/ に置くファイルの全集合 (共有 lib のコピー + pre-merge 専用 lib)。
@@ -71,6 +77,12 @@ class SharedLibCopiesTest(unittest.TestCase):
         self.assert_byte_identical_copy(
             PUSH_CORE_LIB / "text-paths.sh",
             MERGE_LIB / "text-paths.sh",
+        )
+
+    def test_text_paths_is_byte_identical_in_antigravity_merge_plugin(self) -> None:
+        self.assert_byte_identical_copy(
+            PUSH_CORE_LIB / "text-paths.sh",
+            ANTIGRAVITY_MERGE_LIB / "text-paths.sh",
         )
 
     def test_merge_lib_holds_no_other_copies(self) -> None:

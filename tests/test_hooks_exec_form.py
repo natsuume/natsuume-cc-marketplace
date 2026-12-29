@@ -10,7 +10,7 @@
   hook を実際に spawn して確認する
 - B. `.claude-plugin/marketplace.json` の top-level `renames` が、配布から取り下げた
   plugin 名を `null` に対応づける (利用者に削除通知が届く)
-- C. gate 系 5 plugin の README の `## 既知の制約` 節が、PowerShell tool / Monitor tool
+- C. gate 系 6 plugin の README の `## 既知の制約` 節が、PowerShell tool / Monitor tool
   経由で発行されたコマンドを gate が観測しないことを明記する
 - D. 19 plugin の version が 4 箇所 (plugin.json / marketplace.json / 直下 README の
   一覧テーブル / plugin README の `## バージョン` 節) で一致する
@@ -121,6 +121,15 @@ EXPECTED_COMMAND_HOOKS: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] 
         ("PostToolUse", script_path("record-review.sh"), ()),
         ("UserPromptExpansion", script_path("record-review.sh"), ()),
     ),
+    "pre-merge-antigravity-review": (
+        ("SessionStart", script_path("inject-merge-order-rules.sh"), ()),
+        ("PreToolUse", script_path("block-pre-merge.sh"), ()),
+        ("PreToolUse", script_path("block-bg-antigravity-wrapper.sh"), ()),
+        ("SubagentStart", script_path("auto-mark.sh"), ()),
+        ("PostToolUse", script_path("auto-mark.sh"), ()),
+        ("SubagentStop", script_path("auto-mark.sh"), ()),
+        ("PostToolUseFailure", script_path("auto-mark.sh"), ()),
+    ),
     "pre-merge-cross-review": (
         ("SessionStart", script_path("inject-merge-order-rules.sh"), ()),
         ("PreToolUse", script_path("block-pre-merge.sh"), ()),
@@ -215,6 +224,10 @@ EXPECTED_DESCRIPTION_DIGESTS: dict[str, tuple[int, str] | None] = {
         655,
         "98fda1f0262460a801fcf82bc517b1141123654238dab065df30d1a76845f9a4",
     ),
+    "pre-merge-antigravity-review": (
+        618,
+        "f35ad9636787c8c74574a72f0b46383ba6b0cc6b61348fe4c2bd5c96151dd07c",
+    ),
     "pre-merge-cross-review": None,
     "pre-push-codex-review": (
         1301,
@@ -243,6 +256,7 @@ GATE_PLUGIN_NAMES = (
     "pre-push-review",
     "pre-push-codex-review",
     "pre-merge-cross-review",
+    "pre-merge-antigravity-review",
     "cross-model-advisor",
     "natsuume-writing",
 )
@@ -271,7 +285,7 @@ EXPECTED_PLUGIN_VERSIONS: dict[str, str] = {
     "natsuume-writing": "0.14.0",
     "cross-model-advisor": "6.0.2",
     "antigravity-advisor": "0.2.0",
-    "pre-merge-antigravity-review": "0.1.0",
+    "pre-merge-antigravity-review": "1.0.0",
     "rate-limit": "0.5.5",
     "antigravity-rate-limit": "0.1.2",
     "session-handoff": "2.0.0",

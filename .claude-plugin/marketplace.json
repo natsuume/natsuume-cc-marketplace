@@ -107,9 +107,9 @@
     {
       "name": "pre-merge-antigravity-review",
       "source": "./plugins/pre-merge-antigravity-review",
-      "description": "merge 前に Antigravity (agy) で PR の差分を read-only でレビューする",
-      "version": "0.1.0",
-      "keywords": ["antigravity", "agy", "review", "pre-merge", "gemini"]
+      "description": "merge 前に Antigravity (agy) で PR の差分を read-only でレビューし、レビューを終えていない PR の merge を止める",
+      "version": "1.0.0",
+      "keywords": ["antigravity", "agy", "review", "pre-merge", "gate", "hook", "gemini"]
     },
     {
       "name": "rate-limit",

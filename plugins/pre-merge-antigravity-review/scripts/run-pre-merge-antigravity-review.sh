@@ -3,7 +3,13 @@
 # pre-merge-antigravity-review plugin の review wrapper。antigravity-reviewer subagent が
 # foreground の Bash 1 回で起動する。current branch の PR の merge-base から HEAD までの
 # 差分をファイルに書いて Antigravity CLI (agy) に read-only で review させ、agy の回答の
-# 本文だけを stdout に返す。
+# 本文だけを stdout に返す。review を終えたら、PR 番号と head の commit を仮の記録として
+# git-dir 直下に書く。subagent の lifecycle hook (../hooks/scripts/auto-mark.sh) がこれを
+# 検証して正式な記録に昇格し、merge gate (../hooks/scripts/block-pre-merge.sh) がその記録を
+# 照合する。
+#
+# hook (../hooks/scripts/block-bg-antigravity-wrapper.sh) が、antigravity-reviewer 以外から
+# の起動と background の起動を deny する。
 #
 # ## 使い方
 #
@@ -55,7 +61,11 @@
 # 5. cwd が git の work tree 内かを判定し、リポジトリの toplevel・git-dir・common dir・
 #    object ディレクトリを求める。work tree の外なら exit 7。git が無いか判定に失敗したのに
 #    cwd の祖先に `.git` がある場合は、work tree の中の可能性があり判定できないため exit 1。
-#    toplevel などを求められない場合も exit 1
+#    toplevel などを求められない場合も exit 1。続けて、git-dir 直下に残っている前回の記録
+#    (`.claude-pre-merge-antigravity-reviewed` と
+#    `.claude-pre-merge-antigravity-reviewed.pending`。名前は
+#    ../hooks/scripts/lib/markers.sh が定める) を削除する。削除できなければ、古い記録で
+#    merge が通りうるため exit 1
 # 6. `git symbolic-ref --short -q HEAD` で HEAD の branch 名を得る。detached HEAD なら exit 7
 # 7. wrapper の cwd で `gh pr view --json number,baseRefName,headRefOid,baseRefOid` を実行し、
 #    current branch の PR の番号・base branch 名・head の commit・base の commit を得る。
@@ -75,20 +85,26 @@
 #    を 1 度だけ実行して判定し直す。option は、tag の自動追従・設定済みの fetch の refmap に
 #    よる他の ref の更新・FETCH_HEAD の書き込み・prune・submodule への再帰・fetch の後の
 #    自動メンテナンス・commit-graph の書き込み・remote の HEAD の追従を止め、書き込むのを
-#    取得した object と base の remote-tracking ref だけにするために付ける。fetch が失敗した
-#    場合と、fetch の後も満たさない場合は exit 7。
+#    取得した object と base の remote-tracking ref だけにするために付ける。fetch の後も
+#    満たさなければ exit 7。fetch 自体が失敗しても、満たしていれば続ける (並列に動く他の
+#    fetch が同じ ref を先に更新すると、ref の lock の競合でこちらの fetch だけが失敗するため)。
 #    fetch は `GIT_TERMINAL_PROMPT=0` と空の標準入力で実行し、認証の入力を待たない。fetch の
 #    出力は stderr へ流さず、失敗したときだけ最初の空でない行を要約として出す
 # 10. `git status --porcelain --untracked-files=all` の出力が空でなければ exit 8 (利用者の
 #     `status.showUntrackedFiles` の設定によらず未追跡のファイルを数える)。git status が
 #     失敗したら exit 1
-# 11. `git merge-base <head> refs/remotes/origin/<baseRefName>` で merge-base を求める。
-#     失敗したら exit 7。11〜14 の `<head>` は、8 で PR の head と照合した commit である
+# 11. `git merge-base <head> <baseRefOid>` で merge-base を求める。remote-tracking ref は、
+#     base branch の実際の履歴と食い違うことがある (force-push の後に fetch していない場合
+#     など) ため、基準にしない。失敗したら exit 7。11〜14 の `<head>` は、8 で PR の head と照合した commit である
 #     (HEAD を名前で解決し直さない)
 # 12. `git diff --quiet --no-ext-diff --no-textconv --ignore-submodules=none <merge-base> <head> --`
 #     が 0 (差分なし) なら exit 9、1 (差分あり) なら続ける。それ以外の終了コードは exit 1。
 #     14 と同じく external diff・textconv を使わず、利用者の設定で submodule の変更を隠さず、
-#     判定と差分のファイルを同じ基準にする
+#     判定と差分のファイルを同じ基準にする。続けて、merge-base から <head> までの
+#     変更がテキスト系文書だけ
+#     (../hooks/scripts/lib/text-paths.sh の is_text_only_range_in。
+#     merge gate も同じ関数で判定して記録を求めない) なら、agy を起動せず、記録も書かずに、
+#     stdout に `Review skipped: text-only changes` の 1 行を出して exit 0
 # 13. 2 つの一時ディレクトリを作る (1)
 # 14. `git -C <リポジトリのルート> diff --no-ext-diff --no-textconv --no-color --ignore-submodules=none --src-prefix=a/ --dst-prefix=b/ <merge-base> <head> --`
 #     の出力を、agy の cwd にするディレクトリの `changes.diff` に書く (1)。12 と 14 で revision
@@ -152,7 +168,11 @@
 #     行わずに判定する。取り直しに失敗した場合も変化したものとして扱う
 # 18. agy の終了コードが 0 でなければ exit 4
 # 19. agy の stdout を jq で検査し、JSON 1 つの完全な成功応答であることを確かめる (6)
-# 20. `.response` の本文を stdout に出して exit 0
+# 20. 仮の記録 `.claude-pre-merge-antigravity-reviewed.pending` を git-dir 直下に書く (1)。
+#     1 行目が `pr=<PR 番号>`、2 行目が `head=<8 で照合した commit>` で、同じディレクトリの
+#     一時ファイルから rename して置く。実行後の比較 (17) で、HEAD と working tree が
+#     変わっていないことは確かめてある
+# 21. `.response` の本文を stdout に出して exit 0
 #
 # agy の成功時の stdout は
 # `{"conversation_id":str,"status":"SUCCESS","response":str,"duration_seconds":num,"num_turns":int,"usage":{...}}`
@@ -188,14 +208,14 @@
 #
 # | exit | runner の Failure class | 条件 |
 # |---|---|---|
-# | 0 | (成功) | 下のいずれにも該当しない。stdout に `.response` の本文だけを出す |
+# | 0 | (成功) | 下のいずれにも該当しない。stdout に `.response` の本文だけを出す。文書だけの PR では `Review skipped: text-only changes` の 1 行だけを出す |
 # | 1 | other | 下の表に無い wrapper 内部の失敗 |
 # | 2 | invalid-request | 引数がある、または ANTIGRAVITY_REVIEW_MODEL が不正 |
 # | 3 | tool-unavailable | agy・jq・gh のどれかが PATH に無い |
 # | 4 | agy-failed | agy が非 0 で終了した (agy の cwd にするディレクトリに移れなかった場合を含む) |
 # | 5 | workspace-modified | agy の実行前後で `.git` の設定・hook・info、HEAD の branch とその commit、status、working tree の内容のいずれかが変わった、または実行後の状態を記録できなかった |
 # | 6 | incomplete-response | agy の stdout が JSON 1 つでない、`.status` が "SUCCESS" でない、`.denied_actions` が空でない、または `.response` が文字列でないか空 |
-# | 7 | pr-resolution | cwd が git の work tree の外、detached HEAD、gh で PR を解決できない、PR の番号・base branch 名・head と base の commit が不正、ローカルの HEAD の commit を得られないか PR の head と違う、base branch の fetch の失敗、fetch の後も `refs/remotes/origin/<base>` を解決できないか PR の base commit を含まない、merge-base を求められない、実行前の記録の後に HEAD の commit が照合した commit と違う |
+# | 7 | pr-resolution | cwd が git の work tree の外、detached HEAD、gh で PR を解決できない、PR の番号・base branch 名・head と base の commit が不正、ローカルの HEAD の commit を得られないか PR の head と違う、base branch の fetch の失敗 (ref が PR の base commit を含む場合を除く)、fetch の後も `refs/remotes/origin/<base>` を解決できないか PR の base commit を含まない、merge-base を求められない、実行前の記録の後に HEAD の commit が照合した commit と違う |
 # | 8 | dirty-worktree | working tree に未コミットの変更か未追跡のファイルがある (実行前の記録の後にできた場合を含む) |
 # | 9 | empty-diff | merge-base から HEAD までの差分が空 |
 #
@@ -203,11 +223,13 @@
 # の順に採用する。exit 1 になる失敗は、HOME が絶対パスでない・cd できない、cwd の祖先に
 # `.git` があるのに git が work tree を判定できない、git status の失敗、git diff --quiet の
 # 0 と 1 以外の終了コード、一時ディレクトリの作成、work tree の外に一時ディレクトリを
-# 作れない、差分のファイルの書き出し、実行前の記録の失敗等である。
+# 作れない、差分のファイルの書き出し、実行前の記録の失敗、git-dir 直下の review の記録の
+# 削除と書き込みの失敗等である。
 #
 # ## stdout / stderr
 #
-# - stdout: exit 0 のときだけ `.response` の本文を出す。それ以外の内容は出さない。
+# - stdout: exit 0 のときだけ、`.response` の本文か、文書だけの PR での skip の 1 行を出す。
+#   それ以外の内容は出さない。
 #   0 以外で終了するときは stdout に何も出さない
 # - stderr: 成功の経路では何も出さない。失敗のときだけ、`[run-pre-merge-antigravity-review]`
 #   を先頭に付けて理由を日本語で出す。gh・git fetch・agy の出力はそのまま流さない。git fetch
@@ -232,6 +254,10 @@ readonly CREDENTIAL_LOCATIONS_JSON='[".ssh",".gnupg",".aws",".config",".gemini",
 readonly PRINT_TIMEOUT="25m"
 readonly FALLBACK_TEMPORARY_ROOT="/tmp"
 readonly DIFF_FILE_NAME="changes.diff"
+# 文書だけの PR で、agy を起動せずに終わるときの stdout の 1 行。
+readonly SKIPPED_OUTPUT="Review skipped: text-only changes"
+
+HOOK_LIBRARY_DIRECTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")/../hooks/scripts/lib" 2> /dev/null && pwd)"
 
 agy_directory=""
 state_directory=""
@@ -240,6 +266,8 @@ repository_root=""
 git_directory=""
 git_common_directory=""
 object_directory=""
+pending_record=""
+pending_record_temporary=""
 
 log() {
   printf '%s %s\n' "$LOG_PREFIX" "$1" >&2
@@ -250,7 +278,10 @@ fail() {
   exit "$1"
 }
 
-remove_temporary_directories() {
+remove_temporary_files() {
+  if [ -n "$pending_record_temporary" ]; then
+    rm -f "$pending_record_temporary"
+  fi
   if [ -n "$agy_directory" ]; then
     rm -rf "$agy_directory"
   fi
@@ -470,6 +501,36 @@ prepare_git_context() {
   [ -n "$repository_root" ] && [ -n "$git_directory" ] && [ -n "$git_common_directory" ] && [ -n "$object_directory" ]
 }
 
+# git-dir 直下に残っている前回の review の記録を消し、仮の記録の path を決める。
+discard_previous_records() {
+  local final_record
+  final_record=$(antigravity_final_record_path "$git_directory") || return 1
+  pending_record=$(antigravity_pending_record_path "$git_directory") || return 1
+  rm -f "$final_record" "$pending_record" 2> /dev/null
+}
+
+# 仮の記録を書く。読み手が書きかけの内容を見ないよう、同じディレクトリの一時ファイルから
+# rename して置く。
+write_pending_record() {
+  pending_record_temporary=$(mktemp "$pending_record.XXXXXX" 2> /dev/null) || return 1
+  printf 'pr=%s\nhead=%s\n' "$pr_number" "$local_head" > "$pending_record_temporary" || return 1
+  mv -f "$pending_record_temporary" "$pending_record" 2> /dev/null || return 1
+  pending_record_temporary=""
+}
+
+# PR の base commit と $1 (head の commit) の merge-base から $1 までの変更がテキスト系文書だけ
+# か。merge gate も同じ 2 つの commit で判定する。lib は git を直接
+# 呼ぶため、subshell の中で git を wrapper の共通形に置き換えてから呼ぶ。
+is_text_only_review_range() {
+  (
+    git() {
+      GIT_OPTIONAL_LOCKS=0 command git -c core.fsmonitor=false -c core.splitIndex=false \
+        -c core.hooksPath=/dev/null "$@"
+    }
+    is_text_only_range_in "$repository_root" "$base_commit" "$1"
+  )
+}
+
 # gh の応答の JSON から $1 のキーの値を文字列で出す。値が無い・null・false の場合と、
 # JSON の object でない場合は何も出さない。
 pr_field() {
@@ -598,7 +659,7 @@ is_complete_response() {
   ' "$1" > /dev/null 2>&1
 }
 
-trap remove_temporary_directories EXIT
+trap remove_temporary_files EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -607,6 +668,14 @@ trap 'exit 143' TERM
 if [ "$#" -ne 0 ]; then
   fail 2 "引数は取りません (指定された数: $#)"
 fi
+
+# --- hook と共有する lib ---
+# shellcheck source=../hooks/scripts/lib/markers.sh
+source "$HOOK_LIBRARY_DIRECTORY/markers.sh" 2> /dev/null ||
+  fail 1 "plugin の hooks/scripts/lib/markers.sh を読み込めません。plugin を再インストールしてください"
+# shellcheck source=../hooks/scripts/lib/text-paths.sh
+source "$HOOK_LIBRARY_DIRECTORY/text-paths.sh" 2> /dev/null ||
+  fail 1 "plugin の hooks/scripts/lib/text-paths.sh を読み込めません。plugin を再インストールしてください"
 
 # --- 必要なコマンド ---
 if ! command -v agy > /dev/null 2>&1; then
@@ -660,6 +729,10 @@ case $cwd_work_tree in
     fail 7 "cwd が git の work tree の外です。PR の branch を checkout した work tree の中で起動してください"
     ;;
 esac
+
+# --- 前回の記録 ---
+discard_previous_records ||
+  fail 1 "git-dir 直下に残っている前回の review の記録を削除できません (${git_directory})"
 
 # --- branch ---
 branch_status=0
@@ -716,7 +789,8 @@ if ! base_commit_is_in_remote_tracking_ref; then
       --no-write-fetch-head --no-prune --recurse-submodules=no --no-auto-maintenance \
       origin "+refs/heads/${base_name}:${base_ref}" 2>&1 < /dev/null
   ) || fetch_status=$?
-  if [ "$fetch_status" -ne 0 ]; then
+  # 並列に動く他の fetch が同じ ref を先に更新していれば、こちらの fetch が失敗しても足りる。
+  if [ "$fetch_status" -ne 0 ] && ! base_commit_is_in_remote_tracking_ref; then
     fetch_error=$(printf '%s\n' "$fetch_output" | first_line_summary)
     if [ -n "$fetch_error" ]; then
       fail 7 "base branch (${base_name}) の fetch に失敗しました。git の出力の先頭: ${fetch_error}"
@@ -738,8 +812,8 @@ fi
 # --- review の範囲 ---
 # HEAD を名前で解決し直さず、PR の head と照合した commit を使う。照合の後に別の操作で HEAD が
 # 動いても、review の範囲と prompt に書く commit が食い違わないようにするため。
-merge_base=$(run_git -C "$repository_root" merge-base "$local_head" "$base_ref" 2> /dev/null) ||
-  fail 7 "HEAD と ${base_ref} の merge-base を求められません"
+merge_base=$(run_git -C "$repository_root" merge-base "$local_head" "$base_commit" 2> /dev/null) ||
+  fail 7 "HEAD と PR の base commit (${base_commit}) の merge-base を求められません"
 diff_status=0
 run_git -C "$repository_root" diff --quiet --no-ext-diff --no-textconv --ignore-submodules=none \
   "$merge_base" "$local_head" -- > /dev/null 2>&1 || diff_status=$?
@@ -748,6 +822,11 @@ case $diff_status in
   1) ;;
   *) fail 1 "merge-base から HEAD までの差分の有無を判定できません" ;;
 esac
+# merge gate も同じ関数を同じ範囲で呼び、成り立てば記録を求めない。
+if is_text_only_review_range "$local_head"; then
+  printf '%s\n' "$SKIPPED_OUTPUT"
+  exit 0
+fi
 
 # --- 一時ディレクトリと差分のファイル ---
 create_private_directory_or_fail pre-merge-antigravity-review-cwd
@@ -832,4 +911,7 @@ fi
 if ! jq -r -s '.[0].response' "$state_directory/agy-stdout" > "$state_directory/response" 2> /dev/null; then
   fail 1 "agy の応答から本文を取り出せません"
 fi
+# 0 以外で終わるときは stdout に何も出さないため、記録を書けてから本文を出す。
+write_pending_record ||
+  fail 1 "review の仮の記録を git-dir 直下に書けません (${git_directory})"
 cat "$state_directory/response"
