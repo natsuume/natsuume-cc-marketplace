@@ -231,10 +231,15 @@
 # - stdout: exit 0 のときだけ、`.response` の本文か、文書だけの PR での skip の 1 行を出す。
 #   それ以外の内容は出さない。
 #   0 以外で終了するときは stdout に何も出さない
-# - stderr: 成功の経路では何も出さない。失敗のときだけ、`[run-pre-merge-antigravity-review]`
+# - stderr: 成功の経路では、次の終了の行のほかは何も出さない。失敗のときだけ、`[run-pre-merge-antigravity-review]`
 #   を先頭に付けて理由を日本語で出す。gh・git fetch・agy の出力はそのまま流さない。git fetch
 #   と agy が失敗したときは、その出力の最初の空でない行 (200 文字まで、制御文字を除く) だけを
 #   要約として出す。agy の場合は終了コードも出す
+# - 終了の行: 成功・失敗のどちらでも、最後に `antigravity-wrapper-exit=<終了コード>` の 1 行を
+#   stderr に出す。Claude Code は background subagent の Bash を timeout の前でも 3 分で background
+#   へ移すことがあり、その場合の出力は、実行ごとのファイルに stdout と stderr を合わせて書かれる。
+#   runner はこの行で、wrapper が終わったことと終了コードを知る。SIGKILL などで EXIT trap が
+#   動かなかった場合は出ない
 #
 # ## 制約
 #
@@ -288,6 +293,13 @@ remove_temporary_files() {
   if [ -n "$state_directory" ]; then
     rm -rf "$state_directory"
   fi
+}
+
+# EXIT trap。一時ファイルを消してから終了の行を出す。
+# $1: 終了コード
+finish() {
+  remove_temporary_files
+  printf 'antigravity-wrapper-exit=%s\n' "$1" >&2
 }
 
 # wrapper が実行する git コマンドの共通形。index の更新・fsmonitor のコマンド・split index
@@ -659,7 +671,7 @@ is_complete_response() {
   ' "$1" > /dev/null 2>&1
 }
 
-trap remove_temporary_files EXIT
+trap 'finish "$?"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM

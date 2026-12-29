@@ -101,14 +101,14 @@
       "name": "antigravity-advisor",
       "source": "./plugins/antigravity-advisor",
       "description": "Antigravity (agy) へ read-only で相談する",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "keywords": ["antigravity", "agy", "advisor", "second-opinion", "hook", "skill", "gemini"]
     },
     {
       "name": "pre-merge-antigravity-review",
       "source": "./plugins/pre-merge-antigravity-review",
       "description": "merge 前に Antigravity (agy) で PR の差分を read-only でレビューし、レビューを終えていない PR の merge を止める",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "keywords": ["antigravity", "agy", "review", "pre-merge", "gate", "hook", "gemini"]
     },
     {

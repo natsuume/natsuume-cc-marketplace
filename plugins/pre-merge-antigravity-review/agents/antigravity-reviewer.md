@@ -54,11 +54,25 @@ path の解決と wrapper の起動を command substitution や `&&` で 1 つ�
 
 ### Bash tool が wrapper の実行を background へ移した場合
 
-結果を回収せず、`Status: execution-failed`、`Exit status: unknown`、`Failure class: other` の失敗の report を返す。Recovery direction に、agy がまだ実行中の可能性があることを書く。background の実行の終わりを待たず、その出力を読まず、wrapper を起動し直さない。
+Claude Code は、background subagent の Bash を、`timeout` の前でも 3 分で background へ移すことがある。agy の実行は数分から 25 分かかるため、この手順になることが多い。移されても wrapper は動き続け、その出力は、Bash tool の結果が示す出力ファイル (`Output is being written to: <path>`) に書かれる。次の手順で終了を待ち、report を作る。wrapper を起動し直さない。
+
+1. 次の Bash を foreground で実行する (`timeout` は `170000`)。`<出力ファイルの絶対 path>` には、wrapper を起動した Bash の結果が示した path を書く。1 回の待機を 150 秒までにするのは、待機のコマンド自体が background へ移されないようにするためである。
+
+   ```
+   OUTPUT="<出力ファイルの絶対 path>"; end=$((SECONDS + 150)); until grep -q '^antigravity-wrapper-exit=' "$OUTPUT" 2>/dev/null || [ ! -e "$OUTPUT" ] || [ "$SECONDS" -ge "$end" ]; do sleep 5; done; if [ ! -e "$OUTPUT" ]; then echo "missing"; elif grep -q '^antigravity-wrapper-exit=' "$OUTPUT"; then echo "finished"; else echo "running"; fi
+   ```
+
+2. 出力が `running` なら、同じコマンドをもう一度実行する。待機のコマンド自体が background へ移された場合も同じにする。繰り返すのは合計 14 回 (約 35 分) までとする。待っている間は report を返さず、turn を終えない。wrapper の完了通知が先に届いた場合も、同じコマンドで確かめる。
+3. 出力が `finished` なら、出力ファイルを Read tool で最後まで読む。最後の `antigravity-wrapper-exit=<終了コード>` の行が終了コードで、その行より前が wrapper の出力である。その行より後は wrapper の出力ではないため使わない。Read tool が各行の先頭に付ける行番号と、その後の区切りのタブは除く。終了コードと出力から、下の「Status の決め方」と「report の形式」に従って report を作る。
+
+次の場合は、`Status: execution-failed`、`Exit status: unknown`、`Failure class: other` の失敗の report を返す。
+
+- 14 回待っても `finished` にならない。Recovery direction に、agy がまだ実行中の可能性があることを書く
+- 出力が `missing` である、または wrapper の完了通知が届いた後の待機でも `running` である
 
 ## Status の決め方
 
-wrapper が 0 以外で終了した場合は、出力によらず下の「失敗の report」を返す。以下は wrapper が exit 0 で終了した場合の規則である。wrapper は成功の経路では stderr に何も出さないため、exit 0 のときの Bash の出力全体が wrapper の stdout である。
+wrapper が 0 以外で終了した場合は、出力によらず下の「失敗の report」を返す。以下は wrapper が exit 0 で終了した場合の規則である。wrapper は最後に `antigravity-wrapper-exit=<終了コード>` の 1 行を stderr に出す。この行は wrapper の出力に数えない。成功の経路では、それ以外に stderr へ何も出さないため、exit 0 のときの Bash の出力からこの行を除いた全体が wrapper の stdout である。
 
 先に、review を省いた場合かを確かめる。出力の先頭と末尾の空白・空行を除いた全体が `Review skipped: text-only changes` の 1 行だけなら、PR の変更がテキスト系文書だけのため、wrapper が agy を起動せずに終わっている。`Status: skipped` の report を返す。それ以外の出力は agy の回答の本文として、次の規則で扱う。
 
@@ -162,7 +176,7 @@ Recovery direction: <概念的な次の一手>
 
 - wrapper が exit 0 で終了したが、上の「Status の決め方」の条件を満たさない: `Exit status: 0`、`Failure class: incomplete-response`
 - 退避した出力のファイルを全文読めない: `Exit status: 0`、`Failure class: incomplete-response`
-- Bash tool が wrapper の実行を background へ移した: `Exit status: unknown`、`Failure class: other`
+- background へ移された wrapper の結果を、上の手順で得られない: `Exit status: unknown`、`Failure class: other`
 - `${CLAUDE_PLUGIN_ROOT}` が使えない場合の段 1 が何も出力しない: `Exit status: unknown`、`Failure class: other`
 
 失敗の report には wrapper の raw stdout / stderr、実行したコマンド、エラーメッセージの原文を含めない。wrapper が失敗時に stderr に出す理由は、Failure class と Recovery direction を選ぶ材料としてだけ使う。
@@ -173,5 +187,5 @@ Recovery direction: <概念的な次の一手>
 - wrapper は foreground で起動する。`run_in_background: true` や shell の `&` を使わない
 - ファイルを編集しない。この agent は Write tool を持たない
 - Agent を起動しない
-- Read tool は、Bash tool が退避した wrapper の出力を読むためだけに使う。diff やリポジトリのファイルを読んで finding を検証・補足しない
+- Read tool は、Bash tool が退避した wrapper の出力と、background へ移された wrapper の出力ファイルを読むためだけに使う。diff やリポジトリのファイルを読んで finding を検証・補足しない
 - report を返したら終了する

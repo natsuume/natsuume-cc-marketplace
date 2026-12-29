@@ -83,4 +83,4 @@ runner が `Status: execution-failed` を返した場合は、相談なしで作
 | agy-failed | agy が失敗した (未ログイン、model 名の誤り、利用枠の超過等) |
 | incomplete-response | agy の応答が途中で終わった、または拒否された操作があった |
 | workspace-modified | 相談の前後で、`.git` の設定・hook・info、HEAD の branch とその commit、または working tree の状態や内容が変わった。agy による変更か、相談中に自分やユーザーが同じ work tree を変更したかは区別されない。`git status`・`git diff`・`git log` と `.git` の設定・hook で変更内容を確認し、意図しない変更があれば作業報告に含める |
-| other | 上記以外 (runner が request のファイルを書けない、wrapper が見つからない、wrapper が git の work tree の外に一時ディレクトリを作れない、Bash の実行が background へ移った等) |
+| other | 上記以外 (runner が request のファイルを書けない、wrapper が見つからない、wrapper が git の work tree の外に一時ディレクトリを作れない、background へ移った実行の結果を得られない等) |

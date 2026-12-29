@@ -44,7 +44,7 @@ ADVISOR_PLUGIN_JSON = (
 MARKETPLACE_JSON = ROOT / ".claude-plugin" / "marketplace.json"
 REPO_README = ROOT / "README.md"
 
-EXPECTED_VERSION = "1.0.0"
+EXPECTED_VERSION = "1.0.1"
 EXPECTED_DESCRIPTION = (
     "merge 前に Antigravity (agy) で PR の差分を read-only でレビューし、"
     "レビューを終えていない PR の merge を止める"
@@ -191,6 +191,19 @@ REPORT_FINDING_LINES = (
     "- Disposition: must-fix-before-merge | may-defer",
 )
 
+# wrapper が終了時に stderr へ出す行。runner はこの行で、background に移された実行の終了を知る。
+EXIT_LINE_PREFIX = "antigravity-wrapper-exit="
+# Bash が background に移されたときに、runner が終了を待つコマンド。1 回の長さは、background
+# subagent の Bash が background へ移される 180 秒より短くする。
+OUTPUT_PLACEHOLDER = "<出力ファイルの絶対 path>"
+WAIT_COMMAND = (
+    'OUTPUT="<出力ファイルの絶対 path>"; end=$((SECONDS + 150)); until grep -q \'^antigravity-w'
+    'rapper-exit=\' "$OUTPUT" 2>/dev/null || [ ! -e "$OUTPUT" ] || [ "$SECONDS" -ge "$'
+    'end" ]; do sleep 5; done; if [ ! -e "$OUTPUT" ]; then echo "missing"; elif grep '
+    '-q \'^antigravity-wrapper-exit=\' "$OUTPUT"; then echo "finished"; else echo "runn'
+    'ing"; fi'
+)
+
 # wrapper の終了コードと、runner が report に書く Failure class の対応。
 FAILURE_CLASS_BY_EXIT = {
     1: "other",
@@ -319,6 +332,9 @@ if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
   printf 'inside\n' > "$record_dir/cwd-git"
 else
   printf 'outside\n' > "$record_dir/cwd-git"
+fi
+if [ -n "${FAKE_AGY_TERMINATE_PARENT:-}" ]; then
+  kill -TERM "$PPID"
 fi
 if [ -n "${FAKE_AGY_CREATE_FILE:-}" ]; then
   printf 'created by fake agy\n' > "$FAKE_AGY_CREATE_FILE"
@@ -645,7 +661,7 @@ class WrapperHarness(unittest.TestCase):
             "FAKE_GH_EXIT": str(gh_exit),
         }
         fake_env.update(extra_env or {})
-        return subprocess.run(
+        result = subprocess.run(
             [BASH, str(WRAPPER), *(args or [])],
             cwd=str(cwd or self.repo),
             env=self.wrapper_environment(
@@ -661,6 +677,12 @@ class WrapperHarness(unittest.TestCase):
             check=False,
             timeout=60,
         )
+        # どの経路で終わっても、終了の行が stderr の最後に 1 つだけある。
+        lines = result.stderr.splitlines(keepends=True)
+        self.assertEqual(f"{EXIT_LINE_PREFIX}{result.returncode}\n", lines[-1:][0])
+        result.stderr = "".join(lines[:-1])
+        self.assertNotIn(EXIT_LINE_PREFIX, result.stderr)
+        return result
 
     def invocation_count(self, name: str) -> int:
         invocations = self.records / name
@@ -1760,6 +1782,14 @@ class WrapperReviewRecordTest(WrapperHarness):
         self.assert_failed(self.run_wrapper(), 1, agy_invoked=False)
 
 
+class WrapperTerminationTest(WrapperHarness):
+    """signal で終わる場合も、終了の行を stderr に出す。"""
+
+    def test_termination_signal(self) -> None:
+        result = self.run_wrapper(extra_env={"FAKE_AGY_TERMINATE_PARENT": "1"})
+        self.assertEqual(143, result.returncode, result.stderr)
+
+
 class WrapperTextOnlyChangesTest(WrapperHarness):
     """文書だけの PR では agy を起動せず、記録も書かない。"""
 
@@ -1931,14 +1961,43 @@ class ReviewerAgentContractTest(unittest.TestCase):
             with self.subTest(literal=literal):
                 self.assertIn(literal, self.body)
 
-    def test_background_move_is_not_collected(self) -> None:
+    def test_background_move_is_collected_from_the_output_file(self) -> None:
         for literal in (
             "background へ移した",
-            "結果を回収せず",
+            "Output is being written to: <path>",
+            WAIT_COMMAND,
+            "170000",
+            "14 回",
+            "待っている間は report を返さず、turn を終えない",
+            "wrapper を起動し直さない",
             "agy がまだ実行中の可能性",
+            "この行は wrapper の出力に数えない",
         ):
             with self.subTest(literal=literal):
                 self.assertIn(literal, self.body)
+        self.assertNotIn("結果を回収せず", self.body)
+
+    def test_wait_command_reports_the_state_of_the_run(self) -> None:
+        cases = {
+            "missing": None,
+            "running": f"Status: pass\nmentions {EXIT_LINE_PREFIX}0\n",
+            "finished": f"Status: pass\n{EXIT_LINE_PREFIX}0\n\n[exited with code 0]\n",
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            for expected, content in cases.items():
+                with self.subTest(expected=expected):
+                    output = Path(temporary) / f"{expected} run.output"
+                    if content is not None:
+                        output.write_text(content, encoding="utf-8")
+                    command = WAIT_COMMAND.replace(OUTPUT_PLACEHOLDER, str(output))
+                    completed = subprocess.run(
+                        [str(BASH), "-c", command.replace("150", "1")],
+                        stdout=subprocess.PIPE,
+                        encoding="utf-8",
+                        check=True,
+                        timeout=30,
+                    )
+                    self.assertEqual(expected, completed.stdout.strip())
 
     def test_status_derivation(self) -> None:
         for literal in (
