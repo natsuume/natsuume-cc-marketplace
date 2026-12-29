@@ -3,7 +3,13 @@
 # pre-merge-antigravity-review plugin の review wrapper。antigravity-reviewer subagent が
 # foreground の Bash 1 回で起動する。current branch の PR の merge-base から HEAD までの
 # 差分をファイルに書いて Antigravity CLI (agy) に read-only で review させ、agy の回答の
-# 本文だけを stdout に返す。
+# 本文だけを stdout に返す。review を終えたら、PR 番号と head の commit を仮の記録として
+# git-dir 直下に書く。subagent の lifecycle hook (../hooks/scripts/auto-mark.sh) がこれを
+# 検証して正式な記録に昇格し、merge gate (../hooks/scripts/block-pre-merge.sh) がその記録を
+# 照合する。
+#
+# hook (../hooks/scripts/block-bg-antigravity-wrapper.sh) が、antigravity-reviewer 以外から
+# の起動と background の起動を deny する。
 #
 # ## 使い方
 #
@@ -55,7 +61,11 @@
 # 5. cwd が git の work tree 内かを判定し、リポジトリの toplevel・git-dir・common dir・
 #    object ディレクトリを求める。work tree の外なら exit 7。git が無いか判定に失敗したのに
 #    cwd の祖先に `.git` がある場合は、work tree の中の可能性があり判定できないため exit 1。
-#    toplevel などを求められない場合も exit 1
+#    toplevel などを求められない場合も exit 1。続けて、git-dir 直下に残っている前回の記録
+#    (`.claude-pre-merge-antigravity-reviewed` と
+#    `.claude-pre-merge-antigravity-reviewed.pending`。名前は
+#    ../hooks/scripts/lib/markers.sh が定める) を削除する。削除できなければ、古い記録で
+#    merge が通りうるため exit 1
 # 6. `git symbolic-ref --short -q HEAD` で HEAD の branch 名を得る。detached HEAD なら exit 7
 # 7. wrapper の cwd で `gh pr view --json number,baseRefName,headRefOid,baseRefOid` を実行し、
 #    current branch の PR の番号・base branch 名・head の commit・base の commit を得る。
@@ -88,7 +98,10 @@
 # 12. `git diff --quiet --no-ext-diff --no-textconv --ignore-submodules=none <merge-base> <head> --`
 #     が 0 (差分なし) なら exit 9、1 (差分あり) なら続ける。それ以外の終了コードは exit 1。
 #     14 と同じく external diff・textconv を使わず、利用者の設定で submodule の変更を隠さず、
-#     判定と差分のファイルを同じ基準にする
+#     判定と差分のファイルを同じ基準にする。続けて、merge-base から <head> までの変更が
+#     テキスト系文書だけ (../hooks/scripts/lib/text-paths.sh の is_text_only_range_in。
+#     merge gate も同じ関数で判定して記録を求めない) なら、agy を起動せず、記録も書かずに、
+#     stdout に `Review skipped: text-only changes` の 1 行を出して exit 0
 # 13. 2 つの一時ディレクトリを作る (1)
 # 14. `git -C <リポジトリのルート> diff --no-ext-diff --no-textconv --no-color --ignore-submodules=none --src-prefix=a/ --dst-prefix=b/ <merge-base> <head> --`
 #     の出力を、agy の cwd にするディレクトリの `changes.diff` に書く (1)。12 と 14 で revision
@@ -152,7 +165,11 @@
 #     行わずに判定する。取り直しに失敗した場合も変化したものとして扱う
 # 18. agy の終了コードが 0 でなければ exit 4
 # 19. agy の stdout を jq で検査し、JSON 1 つの完全な成功応答であることを確かめる (6)
-# 20. `.response` の本文を stdout に出して exit 0
+# 20. 仮の記録 `.claude-pre-merge-antigravity-reviewed.pending` を git-dir 直下に書く (1)。
+#     1 行目が `pr=<PR 番号>`、2 行目が `head=<8 で照合した commit>` で、同じディレクトリの
+#     一時ファイルから rename して置く。実行後の比較 (17) で、HEAD と working tree が
+#     変わっていないことは確かめてある
+# 21. `.response` の本文を stdout に出して exit 0
 #
 # agy の成功時の stdout は
 # `{"conversation_id":str,"status":"SUCCESS","response":str,"duration_seconds":num,"num_turns":int,"usage":{...}}`
@@ -188,7 +205,7 @@
 #
 # | exit | runner の Failure class | 条件 |
 # |---|---|---|
-# | 0 | (成功) | 下のいずれにも該当しない。stdout に `.response` の本文だけを出す |
+# | 0 | (成功) | 下のいずれにも該当しない。stdout に `.response` の本文だけを出す。文書だけの PR では `Review skipped: text-only changes` の 1 行だけを出す |
 # | 1 | other | 下の表に無い wrapper 内部の失敗 |
 # | 2 | invalid-request | 引数がある、または ANTIGRAVITY_REVIEW_MODEL が不正 |
 # | 3 | tool-unavailable | agy・jq・gh のどれかが PATH に無い |
@@ -203,11 +220,13 @@
 # の順に採用する。exit 1 になる失敗は、HOME が絶対パスでない・cd できない、cwd の祖先に
 # `.git` があるのに git が work tree を判定できない、git status の失敗、git diff --quiet の
 # 0 と 1 以外の終了コード、一時ディレクトリの作成、work tree の外に一時ディレクトリを
-# 作れない、差分のファイルの書き出し、実行前の記録の失敗等である。
+# 作れない、差分のファイルの書き出し、実行前の記録の失敗、git-dir 直下の review の記録の
+# 削除と書き込みの失敗等である。
 #
 # ## stdout / stderr
 #
-# - stdout: exit 0 のときだけ `.response` の本文を出す。それ以外の内容は出さない。
+# - stdout: exit 0 のときだけ、`.response` の本文か、文書だけの PR での skip の 1 行を出す。
+#   それ以外の内容は出さない。
 #   0 以外で終了するときは stdout に何も出さない
 # - stderr: 成功の経路では何も出さない。失敗のときだけ、`[run-pre-merge-antigravity-review]`
 #   を先頭に付けて理由を日本語で出す。gh・git fetch・agy の出力はそのまま流さない。git fetch

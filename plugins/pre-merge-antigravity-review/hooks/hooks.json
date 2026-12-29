@@ -1,0 +1,81 @@
+{
+  "description": "SessionStart で merge 前の Antigravity review の起動順の規律を additionalContext として注入する (inject-merge-order-rules.sh)。PreToolUse (Bash) で、merge を実行する repo の git-dir 直下にある Antigravity review のローカル記録が PR 番号と現在の head SHA に一致しない `gh pr merge` を deny し (block-pre-merge.sh)、review wrapper の antigravity-reviewer 以外からの起動と background 起動を deny する (block-bg-antigravity-wrapper.sh)。SubagentStart は review 開始時の HEAD を記録し、PostToolUse (SubagentHandback) は hand-back された report の Status を記録し、SubagentStop は report と HEAD を検証して仮の記録を正式な記録に昇格し、PostToolUseFailure は仮の記録を破棄する (いずれも auto-mark.sh)。GitHub には何も書かない。gate の判定と記録の仕様は plugin README を参照。",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/inject-merge-order-rules.sh",
+            "args": []
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/block-pre-merge.sh",
+            "args": []
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/block-bg-antigravity-wrapper.sh",
+            "args": []
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "matcher": "^pre-merge-antigravity-review:antigravity-reviewer$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/auto-mark.sh",
+            "args": []
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^SubagentHandback$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/auto-mark.sh",
+            "args": []
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "matcher": "^pre-merge-antigravity-review:antigravity-reviewer$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/auto-mark.sh",
+            "args": []
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/auto-mark.sh",
+            "args": []
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -44,11 +44,20 @@ ADVISOR_PLUGIN_JSON = (
 MARKETPLACE_JSON = ROOT / ".claude-plugin" / "marketplace.json"
 REPO_README = ROOT / "README.md"
 
-EXPECTED_VERSION = "0.1.0"
+EXPECTED_VERSION = "1.0.0"
 EXPECTED_DESCRIPTION = (
-    "merge 前に Antigravity (agy) で PR の差分を read-only でレビューする"
+    "merge 前に Antigravity (agy) で PR の差分を read-only でレビューし、"
+    "レビューを終えていない PR の merge を止める"
 )
-EXPECTED_KEYWORDS = ["antigravity", "agy", "review", "pre-merge", "gemini"]
+EXPECTED_KEYWORDS = [
+    "antigravity",
+    "agy",
+    "review",
+    "pre-merge",
+    "gate",
+    "hook",
+    "gemini",
+]
 # marketplace.json で、この plugin の項目を直前に置く plugin。
 PRECEDING_MARKETPLACE_PLUGIN = "antigravity-advisor"
 REVIEWER_SUBAGENT_TYPE = "pre-merge-antigravity-review:antigravity-reviewer"
@@ -60,15 +69,18 @@ LAUNCH_PROMPT = (
 WRAPPER_LAUNCH_COMMAND = (
     'bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-pre-merge-antigravity-review.sh"'
 )
-# runner が plugin cache から wrapper の最新版を探すコマンド。
+# runner が plugin cache にある wrapper を列挙するコマンド。wrapper の起動を検査する hook が
+# pipeline を含む形を deny するため、pipeline を使わない。
 FALLBACK_LOOKUP_COMMAND = (
-    'find "$HOME/.claude/plugins/cache" -path '
-    "'*pre-merge-antigravity-review*/scripts/run-pre-merge-antigravity-review.sh'"
-    " -type f 2>/dev/null"
-    " | awk -F'pre-merge-antigravity-review/' '{split($2,p,\"/\");"
-    'if(split(p[1],v,".")==3)printf "%06d.%06d.%06d %s\\n",v[1],v[2],v[3],$0}\''
-    " | sort -r | head -1 | cut -d' ' -f2-"
+    'for candidate in "$HOME"/.claude/plugins/cache/*/pre-merge-antigravity-review/*/'
+    "scripts/run-pre-merge-antigravity-review.sh; do "
+    'if [ -f "$candidate" ]; then echo "$candidate"; fi; done'
 )
+# wrapper が review を終えたときに git-dir 直下に書く仮の記録と、hook が昇格した記録。
+PENDING_RECORD = ".claude-pre-merge-antigravity-reviewed.pending"
+FINAL_RECORD = ".claude-pre-merge-antigravity-reviewed"
+# 文書だけの PR で、wrapper が agy を起動せずに stdout に出す 1 行。
+SKIPPED_OUTPUT = "Review skipped: text-only changes"
 # 既存の wrapper 検出 gate が Bash の command と照合する文字列。この plugin の wrapper の
 # 名前と runner の command は、これらを部分文字列として含まない。
 GATE_MATCH_STRINGS = (
@@ -1624,7 +1636,9 @@ class WrapperWorkspaceGuardTest(WrapperHarness):
         before = directory_digest(self.repo / ".git")
         result = self.run_wrapper()
         self.assert_succeeded(result, "Status: pass")
-        self.assertEqual(before, directory_digest(self.repo / ".git"))
+        after = directory_digest(self.repo / ".git")
+        after.pop(PENDING_RECORD, None)
+        self.assertEqual(before, after, "仮の記録のほかは .git を変えない")
         self.assertEqual("", self.git("status", "--porcelain"))
 
     def test_every_git_call_disables_fsmonitor_hooks_and_optional_locks(self) -> None:
@@ -1654,6 +1668,113 @@ class WrapperWorkspaceGuardTest(WrapperHarness):
         result = self.run_wrapper()
         self.assert_succeeded(result, "Status: pass")
         self.assertFalse(marker.exists(), "wrapper の git の呼び出しが hook を実行した")
+
+
+class WrapperReviewRecordTest(WrapperHarness):
+    """review を終えたときだけ、git-dir 直下に仮の記録を書く。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.pending = self.repo / ".git" / PENDING_RECORD
+        self.final = self.repo / ".git" / FINAL_RECORD
+
+    def write_stale_records(self) -> None:
+        for path in (self.pending, self.final):
+            path.write_text("pr=1\nhead=stale\n", encoding="utf-8")
+
+    def assert_no_records(self) -> None:
+        self.assertFalse(self.pending.exists(), "仮の記録が残っている")
+        self.assertFalse(self.final.exists(), "古い記録が残っている")
+
+    def test_success_writes_only_the_pending_record(self) -> None:
+        self.write_stale_records()
+        self.assert_succeeded(self.run_wrapper(), "Status: pass")
+        self.assertFalse(self.final.exists(), "昇格は hook が行う")
+        self.assertEqual(
+            [self.pending.name],
+            sorted(path.name for path in (self.repo / ".git").glob(".claude-*")),
+            "仮の記録だけを残し、一時ファイルを残さない",
+        )
+        head = self.git("rev-parse", "HEAD").strip()
+        self.assertEqual(f"pr={PR_NUMBER}\nhead={head}\n", read_text(self.pending))
+
+    def test_linked_worktree_records_in_its_own_git_dir(self) -> None:
+        worktree = self.base / "linked"
+        self.git("switch", "--quiet", "master")
+        self.git("worktree", "add", "--quiet", str(worktree), "feature")
+        payload = self.pull_request_payload(
+            headRefOid=self.git("rev-parse", "feature").strip()
+        )
+        result = self.run_wrapper(cwd=worktree, gh_stdout=payload)
+        self.assert_succeeded(result, "Status: pass")
+        self.assertFalse(self.pending.exists())
+        self.assertTrue(
+            (self.repo / ".git" / "worktrees" / "linked" / PENDING_RECORD).is_file()
+        )
+
+    def test_failed_review_leaves_no_record(self) -> None:
+        self.write_stale_records()
+        self.assert_failed(self.run_wrapper(agy_exit=3), 4, agy_invoked=True)
+        self.assert_no_records()
+
+    def test_incomplete_response_leaves_no_record(self) -> None:
+        self.write_stale_records()
+        result = self.run_wrapper(agy_stdout=success_payload(""))
+        self.assert_failed(result, 6, agy_invoked=True)
+        self.assert_no_records()
+
+    def test_modified_workspace_leaves_no_record(self) -> None:
+        self.write_stale_records()
+        created = str(self.repo / "created.txt")
+        result = self.run_wrapper(extra_env={"FAKE_AGY_CREATE_FILE": created})
+        self.assert_failed(result, 5, agy_invoked=True)
+        self.assert_no_records()
+
+    def test_failure_before_agy_also_removes_stale_records(self) -> None:
+        self.write_stale_records()
+        self.assert_failed(self.run_wrapper(gh_exit=1), 7, agy_invoked=False)
+        self.assert_no_records()
+
+    def test_stale_record_that_cannot_be_removed_stops_before_agy(self) -> None:
+        self.final.mkdir()
+        self.assert_failed(self.run_wrapper(), 1, agy_invoked=False)
+
+
+class WrapperTextOnlyChangesTest(WrapperHarness):
+    """文書だけの PR では agy を起動せず、記録も書かない。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.git("switch", "--quiet", "-c", "docs", "master")
+        (self.repo / "guide.md").write_text("guide\n", encoding="utf-8")
+        self.git("add", "guide.md")
+        self.git("commit", "--quiet", "-m", "docs")
+
+    def assert_skipped(self, result: subprocess.CompletedProcess[str]) -> None:
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(f"{SKIPPED_OUTPUT}\n", result.stdout)
+        self.assertEqual("", result.stderr)
+        self.assertEqual(0, self.agy_invocation_count(), "agy を起動しない")
+        self.assertEqual([], list((self.repo / ".git").glob(".claude-*")))
+        self.assert_wrapper_tmpdir_is_empty()
+
+    def test_text_only_changes_are_skipped(self) -> None:
+        self.assert_skipped(self.run_wrapper())
+
+    def test_skip_uses_the_common_git_options(self) -> None:
+        git_log = self.base / "git-calls.log"
+        self.assert_skipped(self.run_wrapper(extra_env={"FAKE_GIT_LOG": str(git_log)}))
+        for call in self.recorded_git_calls(git_log):
+            with self.subTest(call=call):
+                self.assertTrue(call.startswith("optional_locks=0 "), call)
+                self.assertIn(" -c core.fsmonitor=false ", f"{call} ")
+                self.assertIn(" -c core.hooksPath=/dev/null ", f"{call} ")
+
+    def test_code_beside_documents_is_reviewed(self) -> None:
+        (self.repo / "base.txt").write_text("changed\n", encoding="utf-8")
+        self.git("add", "base.txt")
+        self.git("commit", "--quiet", "-m", "code")
+        self.assert_succeeded(self.run_wrapper(), "Status: pass")
 
 
 class PluginMetadataContractTest(unittest.TestCase):
@@ -1698,9 +1819,7 @@ class PluginMetadataContractTest(unittest.TestCase):
         self.assertTrue(following)
         self.assertEqual(f"v{EXPECTED_VERSION}", following[0])
 
-    def test_plugin_has_no_hooks_skills_or_commands(self) -> None:
-        self.assertFalse((PLUGIN_DIR / "hooks").exists(), "hook は持たない")
-        self.assertEqual([], sorted(PLUGIN_DIR.rglob("hooks.json")))
+    def test_plugin_has_no_skills_or_commands(self) -> None:
         self.assertFalse((PLUGIN_DIR / "skills").exists(), "skill は持たない")
         self.assertFalse((PLUGIN_DIR / "commands").exists())
 
@@ -1758,7 +1877,8 @@ class ReviewerAgentContractTest(unittest.TestCase):
             "1800000",
             "run_in_background",
             FALLBACK_LOOKUP_COMMAND,
-            'bash "<段 1 が出力した絶対 path>"',
+            'bash "<段 1 の出力から選んだ絶対 path>"',
+            "数値として比べ",
             "SubagentHandback",
         ):
             with self.subTest(literal=literal):
@@ -1809,7 +1929,14 @@ class ReviewerAgentContractTest(unittest.TestCase):
         ):
             with self.subTest(literal=literal):
                 self.assertIn(literal, self.body)
-        self.assertNotIn("Status: skipped", self.body)
+
+    def test_skipped_report(self) -> None:
+        for literal in (
+            f"`{SKIPPED_OUTPUT}` の 1 行だけ",
+            "# Antigravity Review\n\nStatus: skipped\nReason: text-only changes",
+        ):
+            with self.subTest(literal=literal):
+                self.assertIn(literal, self.body)
 
     def test_finding_normalization(self) -> None:
         for literal in (
@@ -1906,6 +2033,8 @@ class WrapperScriptStaticTest(unittest.TestCase):
             "-c core.fsmonitor=false",
             "-c core.hooksPath=/dev/null",
             LOG_PREFIX,
+            PENDING_RECORD,
+            SKIPPED_OUTPUT,
             "stdout",
             "stderr",
         ):
