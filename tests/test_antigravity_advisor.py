@@ -50,7 +50,7 @@ SUBAGENT_RULES = PLUGIN_DIR / "hooks" / "prompts" / "antigravity-rules-subagent.
 MARKETPLACE_JSON = ROOT / ".claude-plugin" / "marketplace.json"
 REPO_README = ROOT / "README.md"
 
-EXPECTED_VERSION = "0.3.0"
+EXPECTED_VERSION = "0.3.1"
 EXPECTED_DESCRIPTION = "Antigravity (agy) へ read-only で相談する"
 EXPECTED_KEYWORDS = {
     "antigravity",
@@ -117,6 +117,14 @@ SETTINGS_TEMPLATE = settings_argument(HOME_PLACEHOLDER)
 FALLBACK_LOOKUP_COMMAND = (
     'find "$HOME/.claude/plugins/cache" -path '
     "'*/antigravity-advisor/*/scripts/run-antigravity-advisor.sh' -type f 2>/dev/null"
+)
+
+# Bash が background に移されたときに、runner が結果を待つコマンド。1 回の長さは、background
+# subagent の Bash が background へ移される 180 秒より短くする。
+WAIT_COMMAND = (
+    'RESULT="<request file の絶対 path>.result"; '
+    'end=$((SECONDS + 150)); until [ -e "$RESULT" ] || [ "$SECONDS" -ge "$end" ]; '
+    'do sleep 5; done; if [ -e "$RESULT" ]; then echo "finished"; else echo "running"; fi'
 )
 
 # wrapper の終了コードと、runner が report に書く Failure class の対応。
@@ -517,13 +525,15 @@ class WrapperHarness(unittest.TestCase):
         result: subprocess.CompletedProcess[str],
         expected_exit: int,
         *,
-        agy_invoked: bool,
+        agy_invoked: bool | None,
     ) -> None:
         self.assertEqual(expected_exit, result.returncode, result.stderr)
         self.assertEqual("", result.stdout, "失敗時は stdout に何も出さない")
         self.assertRegex(
             result.stderr, JAPANESE_CHARACTER, "失敗の理由を stderr に日本語で出す"
         )
+        if agy_invoked is None:
+            return
         self.assertEqual(
             1 if agy_invoked else 0,
             self.agy_invocation_count(),
@@ -890,6 +900,38 @@ class WrapperRequiredCommandTest(WrapperHarness):
         missing_jq = self.run_wrapper(with_jq=False)
         self.assertEqual(3, missing_jq.returncode, missing_jq.stderr)
         self.assertNotEqual(missing_agy.stderr, missing_jq.stderr)
+
+
+class WrapperResultFileTest(WrapperHarness):
+    """終了コードと助言を request の隣に残し、background に移されても読めるようにする。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.result_file = Path(f"{self.request}.result")
+
+    def test_success_writes_the_exit_code_and_the_advice(self) -> None:
+        self.result_file.write_text("exit=4\n", encoding="utf-8")
+        result = self.run_wrapper(agy_stdout=success_payload("助言の 1 行目\n\n2 行目"))
+        self.assert_succeeded(result, "助言の 1 行目\n\n2 行目")
+        self.assertEqual(f"exit=0\n{result.stdout}", read_text(self.result_file))
+        self.assertEqual(
+            sorted([self.request.name, self.result_file.name]),
+            sorted(path.name for path in self.request.parent.iterdir()),
+            "一時ファイルを残さない",
+        )
+
+    def test_failure_writes_only_the_exit_code(self) -> None:
+        self.assert_failed(self.run_wrapper(agy_exit=3), 4, agy_invoked=True)
+        self.assertEqual("exit=4\n", read_text(self.result_file))
+        self.assert_failed(
+            self.run_wrapper(agy_stdout=success_payload("")), 6, agy_invoked=None
+        )
+        self.assertEqual("exit=6\n", read_text(self.result_file))
+
+    def test_invalid_request_writes_nothing(self) -> None:
+        missing = self.request.parent / "missing.md"
+        self.assert_failed(self.run_wrapper([str(missing)]), 2, agy_invoked=False)
+        self.assertFalse(Path(f"{missing}.result").exists())
 
 
 class WrapperAgyFailureTest(WrapperHarness):
@@ -1456,6 +1498,44 @@ class RunnerAgentContractTest(unittest.TestCase):
         ):
             with self.subTest(literal=literal):
                 self.assertIn(literal, self.body)
+
+    def test_background_move_is_collected_from_the_result_file(self) -> None:
+        for literal in (
+            "background へ移した",
+            WAIT_COMMAND,
+            "170000",
+            "14 回",
+            "`exit=<終了コード>`",
+            "待っている間は report を返さず、turn を終えない",
+            "wrapper を起動し直さない",
+            "agy がまだ実行中の可能性",
+        ):
+            with self.subTest(literal=literal):
+                self.assertIn(literal, self.body)
+        self.assertNotIn("結果を回収せず", self.body)
+
+    def test_wait_command_reports_whether_the_result_exists(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            request = directory / "request.md"
+            result_file = directory / "request.md.result"
+            command = WAIT_COMMAND.replace(
+                "<request file の絶対 path>", str(request)
+            ).replace("150", "1").replace(
+                "sleep 5", "sleep 1"
+            )
+            for expected in ("running", "finished"):
+                with self.subTest(expected=expected):
+                    completed = subprocess.run(
+                        [str(BASH), "-c", command],
+                        cwd=directory,
+                        stdout=subprocess.PIPE,
+                        encoding="utf-8",
+                        check=True,
+                        timeout=30,
+                    )
+                    self.assertEqual(expected, completed.stdout.strip())
+                result_file.write_text("exit=0\n", encoding="utf-8")
 
     def test_exit_code_to_failure_class_table(self) -> None:
         for exit_code, failure_class in FAILURE_CLASS_BY_EXIT.items():

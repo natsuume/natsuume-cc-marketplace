@@ -16,6 +16,7 @@
 # | .claude-pre-merge-antigravity-launch-<agent_id> | auto-mark.sh (SubagentStart) | review 開始時の HEAD の SHA |
 # | .claude-pre-merge-antigravity-done-<agent_id> | auto-mark.sh (SubagentStop) | launch の記録を消費した印。中身は launch と同じ SHA |
 # | .claude-pre-merge-antigravity-handback-<agent_id> | auto-mark.sh (PostToolUse) | hand-back された report の判定 (pass / findings / invalid) |
+# | .claude-pre-merge-antigravity-result | wrapper | 終了コードと agy の回答。background に移された wrapper の結果を reviewer が読むためのもの。形式は wrapper のヘッダを参照 |
 #
 # pending と final の内容は次の 2 行で、昇格は rename だけで行い、内容を書き換えない:
 #
@@ -31,6 +32,7 @@
 
 ANTIGRAVITY_FINAL_RECORD_NAME=".claude-pre-merge-antigravity-reviewed"
 ANTIGRAVITY_PENDING_RECORD_NAME=".claude-pre-merge-antigravity-reviewed.pending"
+ANTIGRAVITY_RESULT_NAME=".claude-pre-merge-antigravity-result"
 ANTIGRAVITY_LAUNCH_RECORD_PREFIX=".claude-pre-merge-antigravity-launch-"
 ANTIGRAVITY_DONE_RECORD_PREFIX=".claude-pre-merge-antigravity-done-"
 ANTIGRAVITY_HANDBACK_RECORD_PREFIX=".claude-pre-merge-antigravity-handback-"
@@ -49,6 +51,11 @@ antigravity_final_record_path() {
 # 引数: <git-dir>
 antigravity_pending_record_path() {
   antigravity_record_path "$1" "$ANTIGRAVITY_PENDING_RECORD_NAME"
+}
+
+# 引数: <git-dir>
+antigravity_result_path() {
+  antigravity_record_path "$1" "$ANTIGRAVITY_RESULT_NAME"
 }
 
 # 引数: <git-dir> <agent_id>

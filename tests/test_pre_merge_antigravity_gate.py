@@ -49,6 +49,7 @@ LAUNCH_PROMPT = (
 RECORD_PREFIX = ".claude-pre-merge-antigravity-"
 FINAL_RECORD = f"{RECORD_PREFIX}reviewed"
 PENDING_RECORD = f"{RECORD_PREFIX}reviewed.pending"
+RESULT_FILE = f"{RECORD_PREFIX}result"
 LAUNCH_PREFIX = f"{RECORD_PREFIX}launch-"
 DONE_PREFIX = f"{RECORD_PREFIX}done-"
 HANDBACK_PREFIX = f"{RECORD_PREFIX}handback-"
@@ -750,6 +751,23 @@ class AutoMarkTest(HookHarness):
         self.stop(PASS_REPORT, agent_id="symlink")
         self.assertFalse(self.record(FINAL_RECORD).exists())
         self.assertFalse(pending.is_symlink())
+
+    def test_stop_removes_the_result_file(self) -> None:
+        result_file = self.record(RESULT_FILE)
+        for index, report in enumerate((PASS_REPORT, FAILED_REPORT)):
+            with self.subTest(report=report):
+                agent_id = f"result{index}"
+                self.start(agent_id=agent_id)
+                self.write_pending()
+                result_file.write_text("exit=0\nStatus: pass\n", encoding="utf-8")
+                self.stop(report, agent_id=agent_id, stop_hook_active=True)
+                self.assertTrue(result_file.exists(), "途中の stop では消さない")
+                self.stop(report, agent_id=agent_id)
+                self.assertFalse(result_file.exists())
+        # 記録の無い stop (再開した subagent の終了など) でも消す。
+        result_file.write_text("exit=0\nStatus: pass\n", encoding="utf-8")
+        self.stop(PASS_REPORT, agent_id="unknown")
+        self.assertFalse(result_file.exists())
 
     def test_intermediate_stop_consumes_nothing(self) -> None:
         self.start()

@@ -63,8 +63,9 @@
 #    cwd の祖先に `.git` がある場合は、work tree の中の可能性があり判定できないため exit 1。
 #    toplevel などを求められない場合も exit 1。続けて、git-dir 直下に残っている前回の記録
 #    (`.claude-pre-merge-antigravity-reviewed` と
-#    `.claude-pre-merge-antigravity-reviewed.pending`。名前は
-#    ../hooks/scripts/lib/markers.sh が定める) を削除する。削除できなければ、古い記録で
+#    `.claude-pre-merge-antigravity-reviewed.pending`) と結果のファイル
+#    (`.claude-pre-merge-antigravity-result`) を削除する (名前は
+#    ../hooks/scripts/lib/markers.sh が定める)。削除できなければ、古い記録で
 #    merge が通りうるため exit 1
 # 6. `git symbolic-ref --short -q HEAD` で HEAD の branch 名を得る。detached HEAD なら exit 7
 # 7. wrapper の cwd で `gh pr view --json number,baseRefName,headRefOid,baseRefOid` を実行し、
@@ -235,6 +236,19 @@
 #   を先頭に付けて理由を日本語で出す。gh・git fetch・agy の出力はそのまま流さない。git fetch
 #   と agy が失敗したときは、その出力の最初の空でない行 (200 文字まで、制御文字を除く) だけを
 #   要約として出す。agy の場合は終了コードも出す
+#
+# ## 結果のファイル
+#
+# git-dir 直下の `.claude-pre-merge-antigravity-result` に、終了するときに結果を書く。1 行目が `exit=<終了コード>` で、
+# 終了コードが 0 なら 2 行目以降に stdout に出したものと同じ内容が続く。
+#
+# Claude Code は、background subagent の foreground の Bash を、timeout の前でも 3 分で background
+# へ移すことがある。その場合も runner が終了を知って結果を読めるようにするためのファイルである。
+# 同じディレクトリの一時ファイルから rename して置くため、ファイルがあれば内容は書き終わって
+# いる。前回のファイルは起動時に消す。git-dir を
+# 求める前 (処理の 5 より前) に失敗した場合は書かない。
+# SIGKILL などで EXIT trap が動かずに終わった場合は、ファイルを作らない。書き込みに失敗しても
+# 終了コードは変えない。
 #
 # ## 制約
 #
